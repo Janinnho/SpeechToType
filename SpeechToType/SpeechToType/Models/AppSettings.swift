@@ -53,49 +53,75 @@ nonisolated enum TextProcessingProvider: String, CaseIterable, Codable {
 }
 
 nonisolated enum GeminiModel: String, CaseIterable, Codable {
-    /// Flagship. Text only — the Live API and the Transcribe models are separate.
-    case gemini4Argon = "gemini-4-argon"
-    case gemini38Flash = "gemini-3.8-flash"
-    case gemini31ProPreview = "gemini-3.1-pro-preview"
+    /// Flagship. Successor of Gemini 4 Argon, which routes here. Text only — the Live
+    /// API and the Transcribe models are separate.
+    case gemini4Carbon = "gemini-4-carbon"
+    /// Frontier tier. Documented upgrade target for Gemini 3.1 Pro.
+    case gemini4Neon = "gemini-4-neon"
+    /// Everyday tier. Documented successor of Gemini 3.8 Flash for high-volume work.
+    case gemini4Hydrogen = "gemini-4-hydrogen"
+    /// Cheapest tier. Still the newest Flash-Lite; bulk classification stays here.
     case gemini35FlashLite = "gemini-3.5-flash-lite"
 
     var displayName: String {
         switch self {
-        case .gemini4Argon: return "Gemini 4 Argon"
-        case .gemini38Flash: return "Gemini 3.8 Flash"
-        case .gemini31ProPreview: return "Gemini 3.1 Pro (Preview)"
+        case .gemini4Carbon: return "Gemini 4 Carbon"
+        case .gemini4Neon: return "Gemini 4 Neon"
+        case .gemini4Hydrogen: return "Gemini 4 Hydrogen"
         case .gemini35FlashLite: return "Gemini 3.5 Flash-Lite"
         }
     }
 
+    /// Carbon, Neon and Hydrogen share the Gemini 4 thinking and output contract.
+    /// Flash-Lite does not: sending `thinkingLevel` to it is an error.
+    var isGemini4: Bool { self != .gemini35FlashLite }
+
     /// Output budget for a short rewrite. Thinking counts toward this cap.
-    /// Argon's migration guide says an explicit limit below 32,768 should be raised
-    /// to at least that, and that a lower thinking level is how you spend fewer tokens.
-    var rewriteMaxOutputTokens: Int { self == .gemini4Argon ? 32_768 : 8_192 }
+    /// Gemini 4 rejects an explicit limit that is too small for a thinking trace;
+    /// a lower thinking level is how a rewrite spends fewer tokens.
+    var rewriteMaxOutputTokens: Int { isGemini4 ? 32_768 : 8_192 }
 
     /// `generationConfig.thinkingConfig.thinkingLevel` for a rewrite.
     /// generateContent takes the enum names (`LOW`, `MEDIUM`, `HIGH`). Nil keeps the
-    /// model's default. Only Argon gets an explicit level; earlier models error if
-    /// the field is sent and they don't support it.
-    var rewriteThinkingLevel: String? { self == .gemini4Argon ? "LOW" : nil }
+    /// model's default.
+    var rewriteThinkingLevel: String? { isGemini4 ? "LOW" : nil }
 
-    /// Chat budget. Argon documents 65,536 as the standard-task default. Nil omits
-    /// the field so the other models keep the API default.
-    var chatMaxOutputTokens: Int? { self == .gemini4Argon ? 65_536 : nil }
+    /// Chat budget. 65,536 is the synchronous output cap and the standard-task default
+    /// carried over from Argon. Nil omits the field so Flash-Lite keeps the API default.
+    var chatMaxOutputTokens: Int? { isGemini4 ? 65_536 : nil }
 
-    /// Chat thinking level. `MEDIUM` is Argon's documented default.
-    var chatThinkingLevel: String? { self == .gemini4Argon ? "MEDIUM" : nil }
+    /// Chat thinking level. `MEDIUM` matches the documented Carbon/Argon default.
+    /// Neon and Hydrogen default to `HIGH`, which is more thinking than a chat reply needs.
+    var chatThinkingLevel: String? { isGemini4 ? "MEDIUM" : nil }
 
-    /// Parses a stored model id. A current id is kept. Older Flash and Pro ids move
-    /// to the newest model of that same family. Argon is its own family, so nothing
-    /// older is redirected onto it.
+    /// These models can think for a long time before the first byte.
+    var needsLongRequestTimeout: Bool { isGemini4 }
+
+    /// Older ids mapped to the newest model of the same family.
+    /// Flagship: Argon → Carbon (deprecated; requests route to Carbon).
+    /// Pro: 3.1 Pro → Neon (Google's upgrade target for that preview).
+    /// Flash: 3.8 Flash and earlier → Hydrogen (everyday successor; complex Flash
+    /// workloads are also offered Neon, but this app used Flash as the everyday model).
+    /// Flash-Lite stays on 3.5 Flash-Lite.
+    private static let successors: [String: GeminiModel] = [
+        "gemini-4-argon": .gemini4Carbon,
+        "gemini-3.1-pro-preview": .gemini4Neon,
+        "gemini-3.1-pro": .gemini4Neon,
+        "gemini-3-pro-preview": .gemini4Neon,
+        "gemini-3.8-flash": .gemini4Hydrogen,
+        "gemini-3.7-flash": .gemini4Hydrogen,
+        "gemini-3.6-flash": .gemini4Hydrogen,
+        "gemini-3-flash-preview": .gemini4Hydrogen,
+        "gemini-2.5-flash": .gemini4Hydrogen,
+        "gemini-3.1-flash-lite": .gemini35FlashLite,
+        "gemini-3.1-flash-lite-preview": .gemini35FlashLite,
+        "gemini-2.5-flash-lite": .gemini35FlashLite
+    ]
+
+    /// Parses a stored model id. A current id is kept. A removed model becomes the
+    /// newest model of the same family.
     init?(storedValue: String) {
-        let successors: [String: GeminiModel] = [
-            "gemini-3.7-flash": .gemini38Flash,
-            "gemini-3.6-flash": .gemini38Flash,
-            "gemini-3.1-pro": .gemini31ProPreview
-        ]
-        guard let model = GeminiModel(rawValue: storedValue) ?? successors[storedValue] else { return nil }
+        guard let model = GeminiModel(rawValue: storedValue) ?? Self.successors[storedValue] else { return nil }
         self = model
     }
 }
@@ -183,6 +209,7 @@ nonisolated enum AnthropicModel: String, CaseIterable, Codable {
 
     /// Newest model of each family. Older ids, including every Fable model, move here.
     private static let successors: [String: AnthropicModel] = [
+        "claude-fable-5-2": .claudeSonnet55,
         "claude-fable-5-1": .claudeSonnet55,
         "claude-fable-5": .claudeSonnet55,
         "claude-opus-5": .claudeOpus55,
@@ -219,7 +246,7 @@ nonisolated enum AnthropicModel: String, CaseIterable, Codable {
 
 /// OpenAI speech-to-text models. The gpt-4o-*-transcribe models and whisper-1 are
 /// deprecated (shut down Feb 2027); a stored legacy value falls back to gpt-transcribe.
-enum TranscriptionModel: String, CaseIterable, Codable {
+nonisolated enum TranscriptionModel: String, CaseIterable, Codable {
     case gptTranscribe = "gpt-transcribe"
     case gptLiveTranscribe = "gpt-live-transcribe"
 
@@ -972,14 +999,16 @@ final class AppSettings: ObservableObject {
             self.selectedModel = TranscriptionModel(rawValue: defaults.string(forKey: "selectedModel") ?? "") ?? .gptTranscribe
         }
 
-        // GPT model: default is gpt-6.1-sol (newest Sol, the balanced tier). A stored id
+        // GPT model: default is gpt-6.2-sol (newest Sol, the balanced tier). A stored id
         // that is still offered is kept. A removed model moves to the newest of its
         // family; anything else falls back to the default.
         if !hasApplied16Migration {
-            self.selectedGPTModel = .gpt61Sol
-            defaults.set(GPTModel.gpt61Sol.rawValue, forKey: "selectedGPTModel")
+            self.selectedGPTModel = .gpt62Sol
+            defaults.set(GPTModel.gpt62Sol.rawValue, forKey: "selectedGPTModel")
         } else {
-            self.selectedGPTModel = GPTModel(storedValue: defaults.string(forKey: "selectedGPTModel") ?? "") ?? .gpt61Sol
+            let model = GPTModel(storedValue: defaults.string(forKey: "selectedGPTModel") ?? "") ?? .gpt62Sol
+            self.selectedGPTModel = model
+            defaults.set(model.rawValue, forKey: "selectedGPTModel")
         }
 
         // Mark v1.6 migration as applied
@@ -1019,7 +1048,9 @@ final class AppSettings: ObservableObject {
         // Text processing & Anthropic settings
         self.textProcessingOpenAIApiKey = defaults.string(forKey: "textProcessingOpenAIApiKey") ?? ""
         self.anthropicApiKey = defaults.string(forKey: "anthropicApiKey") ?? ""
-        self.selectedAnthropicModel = AnthropicModel(storedValue: defaults.string(forKey: "selectedAnthropicModel") ?? "") ?? .claudeSonnet55
+        let anthropicModel = AnthropicModel(storedValue: defaults.string(forKey: "selectedAnthropicModel") ?? "") ?? .claudeSonnet55
+        self.selectedAnthropicModel = anthropicModel
+        defaults.set(anthropicModel.rawValue, forKey: "selectedAnthropicModel")
 
         // Ollama settings
         self.ollamaServerURL = defaults.string(forKey: "ollamaServerURL") ?? "http://localhost:11434"
@@ -1036,7 +1067,10 @@ final class AppSettings: ObservableObject {
         self.selectedGeminiSpeechModel = GeminiSpeechModel(rawValue: defaults.string(forKey: "geminiSpeechModel") ?? "") ?? .transcribe
         self.geminiSpeechLanguage = GeminiSpeechLanguage(rawValue: defaults.string(forKey: "geminiSpeechLanguage") ?? "") ?? .german
         self.geminiTranscriptionMode = GeminiTranscriptionMode(rawValue: defaults.string(forKey: "geminiTranscriptionMode") ?? "") ?? .smart
-        self.selectedGeminiTextModel = GeminiModel(storedValue: defaults.string(forKey: "selectedGeminiTextModel") ?? "") ?? .gemini38Flash
+        // Default is Hydrogen, the everyday successor of Gemini 3.8 Flash.
+        let geminiTextModel = GeminiModel(storedValue: defaults.string(forKey: "selectedGeminiTextModel") ?? "") ?? .gemini4Hydrogen
+        self.selectedGeminiTextModel = geminiTextModel
+        defaults.set(geminiTextModel.rawValue, forKey: "selectedGeminiTextModel")
 
         // Azure Foundry MAI settings
         self.azureFoundryEndpoint = defaults.string(forKey: "azureFoundryEndpoint") ?? ""
@@ -1077,7 +1111,7 @@ final class AppSettings: ObservableObject {
         // by the rewrite model at the end of init, once all properties are available.
         let storedChatModel = defaults.data(forKey: "chatModel")
             .flatMap { try? JSONDecoder().decode(ChatModelSelection.self, from: $0) }
-        self.chatModel = storedChatModel?.upgraded ?? ChatModelSelection(provider: .openAI, modelID: GPTModel.gpt61Sol.rawValue)
+        self.chatModel = storedChatModel?.upgraded ?? ChatModelSelection(provider: .openAI, modelID: GPTModel.gpt62Sol.rawValue)
         self.chatCustomInstructions = defaults.string(forKey: "chatCustomInstructions") ?? ""
         self.chatAutoGenerateTitles = defaults.object(forKey: "chatAutoGenerateTitles") as? Bool ?? true
 

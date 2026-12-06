@@ -374,9 +374,9 @@ nonisolated enum ChatService {
 
         var urlRequest = makeRequest(url: url)
         urlRequest.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-        // Argon docs ask for at least 15 minutes. `timeoutInterval` here is the idle
+        // Gemini 4 docs ask for at least 15 minutes. `timeoutInterval` here is the idle
         // wait before the first byte, which includes the thinking time.
-        if GeminiModel(rawValue: request.model.modelID) == .gemini4Argon {
+        if GeminiModel(rawValue: request.model.modelID)?.needsLongRequestTimeout == true {
             urlRequest.timeoutInterval = 900
         }
         urlRequest.httpBody = try JSONSerialization.data(withJSONObject: body)

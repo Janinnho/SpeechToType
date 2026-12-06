@@ -47,6 +47,10 @@ field) or `.clipboard`. History is recorded either way.
 - `AudioRecorder` — AVAudioRecorder, m4a 16 kHz mono; mic device enumeration.
 - `HotkeyManager` — global CGEvent tap; 3 triggers: direct dictation (hold),
   continuous (double-tap toggle), rewrite (key combo). Calls `onRecordingStarted/Stopped`.
+  If macOS suspends the tap (`tapDisabledByTimeout` / `tapDisabledByUserInput`) it is
+  re-enabled in the callback. A hold whose key-up never arrives is ended by polling
+  `CGEventSource.keyState` / `flagsState` (`PushToTalkTracking.swift`). Audio device
+  start/stop runs off the main run loop so the tap is not starved.
 - `OpenAIService.transcribe(audioURL:model:)` — **batch** transcription router by
   `settings.speechModelProvider`: `.openAI`, `.local` (self-hosted Whisper), `.appleSpeech`,
   `.gemini` (Gemini 3.5 Transcribe via the Interactions API), `.azureFoundry` (Azure
@@ -80,22 +84,24 @@ incl. Chat), Onboarding, Markdown, RecordingOverlayWindow, TextRewritePopupWindo
   dictionary instructions as `prompt`. Branch on `isRealtimeOnly` / `batchFallback`. The
   `gpt-4o-*-transcribe` models and `whisper-1` are deprecated (shutdown Feb 2027) and were
   removed; a stored legacy value falls back to `gpt-transcribe`.
-- **Text models** (as of Nov 2026): `GPTModel` = `gpt-6-astra` / `gpt-6.1-sol` (default) /
-  `gpt-6.1-terra` / `gpt-6-luna`; `AnthropicModel` = `claude-opus-5-5` / `claude-sonnet-5-5`
-  (default) / `claude-haiku-5-5` (Fable is not offered); `GeminiModel` = `gemini-4-argon` /
-  `gemini-3.8-flash` (default) / `gemini-3.1-pro-preview` (Pro exists on the Gemini API only
-  as preview) / `gemini-3.5-flash-lite`. Stored ids of an earlier generation map to the newest
-  model of the same family via `init?(storedValue:)` (settings) and `ChatModelSelection.upgraded`
-  (chats) — extend these maps when bumping models. Argon is its own family, so Flash and Pro
-  do not migrate onto it.
+- **Text models** (as of Dec 2026): `GPTModel` = `gpt-6.2-astra` / `gpt-6.2-sol` (default) /
+  `gpt-6.1-terra` / `gpt-6-luna` (no newer Terra or Luna); `AnthropicModel` = `claude-opus-5-5` /
+  `claude-sonnet-5-5` (default) / `claude-haiku-5-5` (Fable is not offered; a stored Fable id,
+  including `claude-fable-5-2`, becomes Sonnet 5.5); `GeminiModel` = `gemini-4-carbon` /
+  `gemini-4-neon` / `gemini-4-hydrogen` (default; everyday successor of 3.8 Flash) /
+  `gemini-3.5-flash-lite`. Stored ids of an earlier generation map to the newest model of the
+  same family via `init?(storedValue:)` (settings) and `ChatModelSelection.upgraded` (chats) —
+  extend these maps when bumping models. Argon routes to Carbon, 3.1 Pro to Neon, Flash to
+  Hydrogen. Flash-Lite stays Flash-Lite.
 - The current text models reason before answering. Rewrites send `reasoning_effort: "low"`
   (OpenAI) / `output_config.effort: "low"` (every current Claude model, see `supportsEffort`)
   with an 8192-token limit, and take Claude's first `text` block (a thinking block can come
-  first). Gemini requests carry no `temperature` (ignored on the current models). Argon
-  rewrites send `thinkingConfig.thinkingLevel: LOW` and `maxOutputTokens: 32768`, because
-  thinking counts toward that cap and Google's migration guide says to raise a cap below 32,768.
-  Argon chat uses the documented default (`MEDIUM`, 65536). `gemini-4-argon` is text-only
-  here: the Live API does not support it, and speech stays on `GeminiSpeechModel`.
+  first). Gemini requests carry no `temperature` (ignored on the current models). Gemini 4
+  (Carbon, Neon, Hydrogen) rewrites send `thinkingConfig.thinkingLevel: LOW` and
+  `maxOutputTokens: 32768`, because thinking counts toward that cap. Chat uses `MEDIUM` and
+  65536 (Carbon's documented default; Neon and Hydrogen would otherwise think at `HIGH`).
+  Flash-Lite sends neither field. The Gemini 4 text models are text-only here: the Live API
+  does not support them, and speech stays on `GeminiSpeechModel`.
 - **Gemini speech models** (`GeminiSpeechModel`): `gemini-3.5-transcribe` (unary, default)
   and `gemini-3.5-transcribe-live` (**Live API only**). Both are separate from `GeminiModel`,
   which stays reserved for text rewriting. The unary model runs on

@@ -56,12 +56,27 @@ class AudioRecorder: NSObject, ObservableObject {
     private var recordingStartTime: Date?
     private var durationTimer: Timer?
     private var levelTimer: Timer?
+    /// Serializes device start/stop. `record()` and `stop()` can block; the hotkey path
+    /// enqueues onto this queue so the main run loop (and the event tap) stay responsive.
+    /// Synchronous callers block on the same queue, which keeps their start/stop ordered
+    /// behind anything the hotkey already enqueued.
+    private let captureQueue = DispatchQueue(label: "speechtotype.audio-capture")
+    private let captureQueueKey = DispatchSpecificKey<UInt8>()
+    /// Bumped by stop so a start that is still installing its timers does not resurrect them.
+    private var captureGeneration = UUID()
     private var lastLevelUpdateTime: Date?
     private let minLevelUpdateInterval: TimeInterval = 0.1 // Throttle to 10 updates/second max
 
     private override init() {
         super.init()
+        captureQueue.setSpecific(key: captureQueueKey, value: 1)
         refreshInputDevices()
+    }
+
+    /// Runs device work off the caller. Blocks submitted here run in order, so a stop
+    /// enqueued after a start cannot finish first and leave the recorder running.
+    func performOffMain(_ work: @escaping () -> Void) {
+        captureQueue.async(execute: work)
     }
 
     /// Get all available audio input devices
@@ -244,46 +259,68 @@ class AudioRecorder: NSObject, ObservableObject {
     }
     
     func startRecording() throws {
+        if DispatchQueue.getSpecific(key: captureQueueKey) != nil {
+            try startRecordingOnCaptureQueue()
+        } else {
+            try captureQueue.sync {
+                try self.startRecordingOnCaptureQueue()
+            }
+        }
+    }
+
+    private func startRecordingOnCaptureQueue() throws {
         guard hasPermission else {
             throw AudioRecorderError.permissionDenied
         }
-        
+
         let tempDir = FileManager.default.temporaryDirectory
         let fileName = "recording_\(UUID().uuidString).m4a"
-        recordingURL = tempDir.appendingPathComponent(fileName)
-        
+        let url = tempDir.appendingPathComponent(fileName)
+
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
             AVSampleRateKey: 16000,
             AVNumberOfChannelsKey: 1,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
         ]
-        
+
+        let generation = UUID()
+        captureGeneration = generation
         do {
-            audioRecorder = try AVAudioRecorder(url: recordingURL!, settings: settings)
-            audioRecorder?.delegate = self
-            audioRecorder?.isMeteringEnabled = true
-            audioRecorder?.record()
-
-            isRecording = true
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.delegate = self
+            recorder.isMeteringEnabled = true
+            recorder.record()
+            guard captureGeneration == generation else {
+                recorder.stop()
+                return
+            }
+            audioRecorder = recorder
+            recordingURL = url
             recordingStartTime = Date()
-            recordingDuration = 0
-            audioLevel = 0.0
+        } catch {
+            throw AudioRecorderError.recordingFailed
+        }
 
-            durationTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-                guard let self = self, let startTime = self.recordingStartTime else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.captureGeneration == generation else { return }
+            self.isRecording = true
+            self.recordingDuration = 0
+            self.audioLevel = 0.0
+
+            self.durationTimer?.invalidate()
+            self.durationTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self, let startTime = self.recordingStartTime else { return }
                 let newDuration = Date().timeIntervalSince(startTime)
                 Task { @MainActor in
                     self.recordingDuration = newDuration
                 }
             }
 
-            // Start audio level metering
-            levelTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            self.levelTimer?.invalidate()
+            self.levelTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
                 self?.updateAudioLevel()
             }
-        } catch {
-            throw AudioRecorderError.recordingFailed
         }
     }
 
@@ -309,21 +346,38 @@ class AudioRecorder: NSObject, ObservableObject {
     }
     
     func stopRecording() -> (URL, TimeInterval)? {
-        durationTimer?.invalidate()
-        durationTimer = nil
-        levelTimer?.invalidate()
-        levelTimer = nil
+        if DispatchQueue.getSpecific(key: captureQueueKey) != nil {
+            return stopRecordingOnCaptureQueue()
+        }
+        return captureQueue.sync { self.stopRecordingOnCaptureQueue() }
+    }
 
-        guard let recorder = audioRecorder, recorder.isRecording else {
+    private func stopRecordingOnCaptureQueue() -> (URL, TimeInterval)? {
+        captureGeneration = UUID()
+        let recorder = audioRecorder
+        let url = recordingURL
+        let started = recordingStartTime
+        audioRecorder = nil
+        recordingURL = nil
+        recordingStartTime = nil
+
+        DispatchQueue.main.async { [weak self] in
+            self?.durationTimer?.invalidate()
+            self?.durationTimer = nil
+            self?.levelTimer?.invalidate()
+            self?.levelTimer = nil
+            self?.isRecording = false
+            self?.audioLevel = 0.0
+        }
+
+        guard let recorder, recorder.isRecording else {
             return nil
         }
 
-        let duration = recordingDuration
+        let duration = started.map { Date().timeIntervalSince($0) } ?? recordingDuration
         recorder.stop()
-        isRecording = false
-        audioLevel = 0.0
 
-        guard let url = recordingURL else {
+        guard let url else {
             return nil
         }
 

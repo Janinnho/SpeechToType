@@ -12,7 +12,7 @@ import Combine
 import SwiftUI
 
 /// What started a recording — decides where its text goes
-enum RecordingSource {
+nonisolated enum RecordingSource {
     /// Keyboard shortcut or the menu bar
     case shortcut
     /// Record button on the start page (see `AppSettings.buttonDictationTarget`)
@@ -42,6 +42,15 @@ class HotkeyManager: ObservableObject {
     // State tracking for modifier keys
     private var isRightOptionDown = false
     private var isRightControlDown = false
+
+    /// Hold-to-talk edge detection, shared by the tap and the key-state poll.
+    private var pushToTalk = PushToTalkTracker()
+    /// Orders a press and its release so a release handled first cannot be undone
+    /// by the press block that was already queued.
+    private var holdSession = HoldSession()
+    /// Debounces the physical-key poll. One missed reading does not stop a hold.
+    private var releaseWatch = HoldReleaseWatch()
+    private var keyStateWatchdog: Timer?
 
     /// What started the current (or last) recording
     private(set) var recordingSource: RecordingSource = .shortcut
@@ -79,6 +88,8 @@ class HotkeyManager: ObservableObject {
             self.eventTap = nil
             self.runLoopSource = nil
         }
+        keyStateWatchdog?.invalidate()
+        keyStateWatchdog = nil
         isListening = false
         statusMessage = String(localized: "stopped")
     }
@@ -108,12 +119,39 @@ class HotkeyManager: ObservableObject {
         runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        
+        startKeyStateWatchdog()
+
         isListening = true
         statusMessage = String(localized: "readyHoldToRecord")
     }
-    
+
+    /// macOS disables a session tap when the callback or the run loop stalls
+    /// (`tapDisabledByTimeout`) and when secure input cancels it
+    /// (`tapDisabledByUserInput`). The key-up that landed in that window is gone,
+    /// so the tap has to be turned back on and the hold checked against the real key.
+    private func reenableEventTap() {
+        guard let eventTap else { return }
+        CGEvent.tapEnable(tap: eventTap, enable: true)
+    }
+
+    private func startKeyStateWatchdog() {
+        keyStateWatchdog?.invalidate()
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            self?.pollHeldKey()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        keyStateWatchdog = timer
+    }
+
     private func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        // A suspension event carries no key. Reading it, or failing to re-enable,
+        // is how a released hotkey used to leave recording running forever.
+        if EventTapSuspension.from(eventType: type) != nil {
+            reenableEventTap()
+            reconcileHoldAfterTapSuspension()
+            return nil
+        }
+
         let settings = AppSettings.shared
         let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
@@ -143,15 +181,9 @@ class HotkeyManager: ObservableObject {
             let controlPressed = flags.contains(.maskControl)
 
             if controlPressed && !isDirectDictationKeyDown {
-                isDirectDictationKeyDown = true
-                DispatchQueue.main.async {
-                    self.handleDirectDictationPress()
-                }
+                queueHoldBegin()
             } else if !controlPressed && isDirectDictationKeyDown {
-                isDirectDictationKeyDown = false
-                DispatchQueue.main.async {
-                    self.handleDirectDictationRelease()
-                }
+                queueHoldEnd()
             }
         }
 
@@ -167,7 +199,9 @@ class HotkeyManager: ObservableObject {
 
         // Check if the pressed key matches the rewrite shortcut
         if keyCode == shortcut.keyCode && matchesModifiers(flags, expected: expectedModifiers) {
-            DispatchQueue.main.async {
+            // Accessibility lookups and the clipboard fallback sleep. Doing that on the
+            // main thread stalls the run loop long enough for macOS to disable the tap.
+            DispatchQueue.global(qos: .userInitiated).async {
                 self.triggerRewrite()
             }
             return nil // Consume the event
@@ -179,83 +213,45 @@ class HotkeyManager: ObservableObject {
     // MARK: - Direct Dictation Shortcut Handler (Hold Key)
 
     private func handleDirectDictationShortcut(type: CGEventType, keyCode: Int, flags: CGEventFlags, shortcut: ShortcutConfig) -> Unmanaged<CGEvent>? {
-        // Handle modifier-only shortcuts (like Right Option alone)
-        if shortcut.isModifierOnly && type == .flagsChanged {
-            let isRightOptionKey = shortcut.keyCode == kVK_RightOption
-            let isOptionKey = shortcut.keyCode == kVK_Option
-
-            if isRightOptionKey || isOptionKey {
-                // Check if Right Option key state changed
-                let rightOptionPressed = keyCode == kVK_RightOption
-                let optionFlagActive = flags.contains(.maskAlternate)
-
-                if rightOptionPressed && optionFlagActive && !isDirectDictationKeyDown {
-                    // Right Option pressed - only trigger if no other modifiers
-                    if !flags.contains(.maskCommand) && !flags.contains(.maskControl) && !flags.contains(.maskShift) {
-                        isDirectDictationKeyDown = true
-                        isRightOptionDown = true
-                        DispatchQueue.main.async {
-                            self.handleDirectDictationPress()
-                        }
-                        return nil // Consume the event
-                    }
-                } else if !optionFlagActive && isDirectDictationKeyDown && isRightOptionDown {
-                    // Right Option released
-                    isDirectDictationKeyDown = false
-                    isRightOptionDown = false
-                    DispatchQueue.main.async {
-                        self.handleDirectDictationRelease()
-                    }
-                    return nil // Consume the event
-                }
-            }
-
-            // Handle Control key as modifier-only
-            let isRightControlKey = shortcut.keyCode == kVK_RightControl
-            let isControlKey = shortcut.keyCode == kVK_Control
-
-            if isRightControlKey || isControlKey {
-                let controlPressed = flags.contains(.maskControl)
-
-                if controlPressed && !isDirectDictationKeyDown {
-                    isDirectDictationKeyDown = true
-                    isRightControlDown = true
-                    DispatchQueue.main.async {
-                        self.handleDirectDictationPress()
-                    }
-                    return nil
-                } else if !controlPressed && isDirectDictationKeyDown && isRightControlDown {
-                    isDirectDictationKeyDown = false
-                    isRightControlDown = false
-                    DispatchQueue.main.async {
-                        self.handleDirectDictationRelease()
-                    }
-                    return nil
-                }
-            }
+        let kind: PushToTalkTracker.EventKind
+        switch type {
+        case .keyDown: kind = .keyDown
+        case .keyUp: kind = .keyUp
+        case .flagsChanged: kind = .flagsChanged
+        default: return nil
         }
 
-        // Handle regular key shortcuts
-        if !shortcut.isModifierOnly {
-            let expectedModifiers = CGEventFlags(rawValue: UInt64(shortcut.modifiers))
+        let actual = ShortcutModifiers(
+            command: flags.contains(.maskCommand),
+            control: flags.contains(.maskControl),
+            option: flags.contains(.maskAlternate),
+            shift: flags.contains(.maskShift)
+        )
+        let expectedFlags = CGEventFlags(rawValue: UInt64(shortcut.modifiers))
+        let expected = ShortcutModifiers(
+            command: expectedFlags.contains(.maskCommand),
+            control: expectedFlags.contains(.maskControl),
+            option: expectedFlags.contains(.maskAlternate),
+            shift: expectedFlags.contains(.maskShift)
+        )
 
-            if type == .keyDown && keyCode == shortcut.keyCode && matchesModifiers(flags, expected: expectedModifiers) {
-                if !isDirectDictationKeyDown {
-                    isDirectDictationKeyDown = true
-                    DispatchQueue.main.async {
-                        self.handleDirectDictationPress()
-                    }
-                    return nil // Consume
-                }
-            } else if type == .keyUp && keyCode == shortcut.keyCode && isDirectDictationKeyDown {
-                isDirectDictationKeyDown = false
-                DispatchQueue.main.async {
-                    self.handleDirectDictationRelease()
-                }
-                return nil // Consume
-            }
+        switch pushToTalk.handle(
+            kind: kind,
+            keyCode: keyCode,
+            flags: actual,
+            shortcutKeyCode: shortcut.keyCode,
+            shortcutIsModifierOnly: shortcut.isModifierOnly,
+            modifiersMatch: actual.matches(expected)
+        ) {
+        case .began:
+            isRightOptionDown = shortcut.keyCode == kVK_RightOption || shortcut.keyCode == kVK_Option
+            isRightControlDown = shortcut.keyCode == kVK_RightControl || shortcut.keyCode == kVK_Control
+            queueHoldBegin()
+        case .ended:
+            queueHoldEnd()
+        case .none:
+            break
         }
-
         return nil
     }
 
@@ -327,44 +323,127 @@ class HotkeyManager: ObservableObject {
     }
 
     private func triggerRewrite() {
-        // Get selected text with retry mechanism for better detection
-        if let selectedText = TextInputService.shared.getSelectedTextWithRetry(maxAttempts: 3, delayBetweenAttempts: 0.05),
-           !selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            TextRewriteWindowController.shared.show(with: selectedText)
-            onRewriteTriggered?()
-        } else {
-            // Show alert if no text was found
-            TextRewriteWindowController.shared.showNoTextSelectedAlert()
+        // Runs off the main thread: the accessibility query and the clipboard fallback
+        // both block, and a blocked main thread is what makes macOS disable the event tap.
+        let selectedText = TextInputService.shared.getSelectedTextWithRetry(maxAttempts: 3, delayBetweenAttempts: 0.05)
+        let trimmed = selectedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        DispatchQueue.main.async {
+            if !trimmed.isEmpty, let selectedText {
+                TextRewriteWindowController.shared.show(with: selectedText)
+                self.onRewriteTriggered?()
+            } else {
+                TextRewriteWindowController.shared.showNoTextSelectedAlert()
+            }
         }
     }
 
     // MARK: - Direct Dictation Handlers (Hold to Record)
 
-    private func handleDirectDictationPress() {
-        // Don't start if already in continuous mode
-        if isContinuousMode { return }
+    private func queueHoldBegin() {
+        releaseWatch.reset()
+        let id = holdSession.begin()
+        isDirectDictationKeyDown = true
+        DispatchQueue.main.async { [weak self] in
+            self?.confirmHold(id)
+        }
+    }
 
+    private func queueHoldEnd() {
+        releaseWatch.reset()
+        isDirectDictationKeyDown = false
+        isRightOptionDown = false
+        isRightControlDown = false
+        let id = holdSession.latestID
+        DispatchQueue.main.async { [weak self] in
+            self?.finishHold(id)
+        }
+    }
+
+    private func confirmHold(_ id: Int) {
+        // Continuous mode owns the recording; a hold press must not start a second one
+        // and must not arm a release that would stop the continuous session.
+        guard !isContinuousMode else { return }
+        guard holdSession.confirmBegin(id) else { return }
         if !isRecording {
             startRecording()
         }
     }
 
-    private func handleDirectDictationRelease() {
-        // Don't stop if in continuous mode
-        if isContinuousMode { return }
-
+    private func finishHold(_ id: Int) {
+        guard holdSession.end(id) else { return }
+        guard !isContinuousMode else { return }
         if isRecording {
             stopRecording()
         }
     }
 
-    // Legacy handlers for backward compatibility
-    private func handleKeyPress() {
-        handleDirectDictationPress()
+    /// The tap was dead, so the key-up for this hold may never arrive. If the key is
+    /// already up, end now; if it is still down, the re-enabled tap delivers the release.
+    private func reconcileHoldAfterTapSuspension() {
+        guard isDirectDictationKeyDown || holdSession.recording else { return }
+        guard !isContinuousMode else { return }
+        guard !Self.shortcutIsPhysicallyHeld(AppSettings.shared.directDictationShortcut) else { return }
+        pushToTalk.reset()
+        releaseWatch.reset()
+        isDirectDictationKeyDown = false
+        isRightOptionDown = false
+        isRightControlDown = false
+        let id = holdSession.latestID
+        DispatchQueue.main.async { [weak self] in
+            self?.finishHold(id)
+        }
     }
 
-    private func handleKeyRelease() {
-        handleDirectDictationRelease()
+    /// Fallback for a key-up the tap never saw. Two polls in a row must agree the key
+    /// is up, so a single lagging HID reading does not cut a hold short.
+    private func pollHeldKey() {
+        let holdActive = isDirectDictationKeyDown || holdSession.recording
+        guard holdActive, !isContinuousMode else {
+            releaseWatch.reset()
+            return
+        }
+        let held = Self.shortcutIsPhysicallyHeld(AppSettings.shared.directDictationShortcut)
+        guard releaseWatch.observe(holdActive: true, continuous: false, physicallyHeld: held) else { return }
+        pushToTalk.reset()
+        queueHoldEnd()
+    }
+
+    /// Physical key state, independent of the event tap. Right-side modifiers use
+    /// `keyState` so the other side of the same flag does not keep the hold alive;
+    /// `flagsState` covers the case where `keyState` for that side reports nothing
+    /// while the modifier flag is still set.
+    static func shortcutIsPhysicallyHeld(_ shortcut: ShortcutConfig) -> Bool {
+        let state = CGEventSourceStateID.hidSystemState
+        if shortcut.isModifierOnly {
+            switch shortcut.keyCode {
+            case kVK_RightOption:
+                return sideModifierHeld(state, right: CGKeyCode(kVK_RightOption), left: CGKeyCode(kVK_Option), flag: .maskAlternate)
+            case kVK_Option:
+                return CGEventSource.flagsState(state).contains(.maskAlternate)
+            case kVK_RightControl:
+                return sideModifierHeld(state, right: CGKeyCode(kVK_RightControl), left: CGKeyCode(kVK_Control), flag: .maskControl)
+            case kVK_Control:
+                return CGEventSource.flagsState(state).contains(.maskControl)
+            case kVK_RightShift:
+                return sideModifierHeld(state, right: CGKeyCode(kVK_RightShift), left: CGKeyCode(kVK_Shift), flag: .maskShift)
+            case kVK_Shift:
+                return CGEventSource.flagsState(state).contains(.maskShift)
+            case kVK_RightCommand:
+                return sideModifierHeld(state, right: CGKeyCode(kVK_RightCommand), left: CGKeyCode(kVK_Command), flag: .maskCommand)
+            case kVK_Command:
+                return CGEventSource.flagsState(state).contains(.maskCommand)
+            default:
+                return CGEventSource.keyState(state, key: CGKeyCode(shortcut.keyCode))
+            }
+        }
+        return CGEventSource.keyState(state, key: CGKeyCode(shortcut.keyCode))
+    }
+
+    private static func sideModifierHeld(_ state: CGEventSourceStateID, right: CGKeyCode, left: CGKeyCode, flag: CGEventFlags) -> Bool {
+        if CGEventSource.keyState(state, key: right) { return true }
+        let flagDown = CGEventSource.flagsState(state).contains(flag)
+        let leftDown = CGEventSource.keyState(state, key: left)
+        return flagDown && !leftDown
     }
 
     // Public method to start continuous recording from menu
