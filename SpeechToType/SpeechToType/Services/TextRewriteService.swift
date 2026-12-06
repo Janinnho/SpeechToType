@@ -57,38 +57,41 @@ enum RewriteMode: String, CaseIterable, Codable {
 }
 
 nonisolated enum GPTModel: String, CaseIterable, Codable {
-    case gpt6Astra = "gpt-6-astra"
-    case gpt61Sol = "gpt-6.1-sol"
+    case gpt62Astra = "gpt-6.2-astra"
+    case gpt62Sol = "gpt-6.2-sol"
     case gpt61Terra = "gpt-6.1-terra"
     case gpt6Luna = "gpt-6-luna"
 
-    /// Removed ids mapped to the newest model of the same family. Sol stays Sol
-    /// (`gpt-6.1-sol` replaces `gpt-6-sol`). Terra stays Terra (`gpt-6.1-terra`
-    /// replaces `gpt-5.6-terra`). Older flagships go to Astra. Mini and nano are not
-    /// separate families in this generation; Luna is the newest small model.
+    /// Removed ids mapped to the newest model of the same family. Astra stays Astra
+    /// (`gpt-6.2-astra` replaces `gpt-6-astra`). Sol stays Sol (`gpt-6.2-sol` replaces
+    /// `gpt-6.1-sol`). Terra stays Terra (`gpt-6.1-terra` is still the newest Terra;
+    /// there is no 6.2 Terra). Luna stays Luna. Older flagships go to Astra. Mini and
+    /// nano are not separate families in this generation; Luna is the newest small model.
     private static let successors: [String: GPTModel] = [
-        "gpt-6-sol": .gpt61Sol,
-        "gpt-5.6-sol": .gpt61Sol,
+        "gpt-6-astra": .gpt62Astra,
+        "gpt-6.1-sol": .gpt62Sol,
+        "gpt-6-sol": .gpt62Sol,
+        "gpt-5.6-sol": .gpt62Sol,
         "gpt-5.6-terra": .gpt61Terra,
         "gpt-5.6-luna": .gpt6Luna,
-        "gpt-5.5": .gpt6Astra,
-        "gpt-5.4": .gpt6Astra,
+        "gpt-5.5": .gpt62Astra,
+        "gpt-5.4": .gpt62Astra,
         "gpt-5.4-mini": .gpt6Luna,
-        "gpt-5.2": .gpt6Astra,
-        "gpt-5": .gpt6Astra,
+        "gpt-5.2": .gpt62Astra,
+        "gpt-5": .gpt62Astra,
         "gpt-5-mini": .gpt6Luna,
         "gpt-5-nano": .gpt6Luna,
-        "o3": .gpt6Astra,
-        "gpt-4.1": .gpt61Sol,
+        "o3": .gpt62Astra,
+        "gpt-4.1": .gpt62Sol,
         "gpt-4.1-mini": .gpt6Luna,
-        "gpt-4o": .gpt61Sol,
+        "gpt-4o": .gpt62Sol,
         "gpt-4o-mini": .gpt6Luna
     ]
 
     var displayName: String {
         switch self {
-        case .gpt6Astra: return "GPT-6 Astra"
-        case .gpt61Sol: return "GPT-6.1 Sol"
+        case .gpt62Astra: return "GPT-6.2 Astra"
+        case .gpt62Sol: return "GPT-6.2 Sol"
         case .gpt61Terra: return "GPT-6.1 Terra"
         case .gpt6Luna: return "GPT-6 Luna"
         }
@@ -308,9 +311,9 @@ class TextRewriteService {
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // Argon can think for several minutes before the first byte. Google asks for
+        // Gemini 4 can think for several minutes before the first byte. Google asks for
         // a client timeout of at least 15 minutes on hard prompts.
-        if model == .gemini4Argon {
+        if model.needsLongRequestTimeout {
             request.timeoutInterval = 900
         }
 

@@ -6,14 +6,16 @@
 //
 
 import Testing
+import CoreGraphics
+import Carbon.HIToolbox
 @testable import SpeechToType
 
 struct SpeechToTypeTests {
 
     @Test func pickersOfferOnlyTheNewestModelOfEachFamily() {
         #expect(GPTModel.allCases.map(\.rawValue) == [
-            "gpt-6-astra",
-            "gpt-6.1-sol",
+            "gpt-6.2-astra",
+            "gpt-6.2-sol",
             "gpt-6.1-terra",
             "gpt-6-luna"
         ])
@@ -24,9 +26,9 @@ struct SpeechToTypeTests {
         ])
         #expect(!AnthropicModel.allCases.map(\.rawValue).contains { $0.contains("fable") })
         #expect(GeminiModel.allCases.map(\.rawValue) == [
-            "gemini-4-argon",
-            "gemini-3.8-flash",
-            "gemini-3.1-pro-preview",
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
             "gemini-3.5-flash-lite"
         ])
         #expect(GPTModel.allCases.allSatisfy { $0.supportsReasoningEffort })
@@ -36,26 +38,28 @@ struct SpeechToTypeTests {
     }
 
     @Test func removedModelsMigrateToTheNewestOfTheSameFamily() {
-        #expect(GPTModel(storedValue: "gpt-6-astra") == .gpt6Astra)
-        #expect(GPTModel(storedValue: "gpt-6.1-sol") == .gpt61Sol)
+        #expect(GPTModel(storedValue: "gpt-6.2-astra") == .gpt62Astra)
+        #expect(GPTModel(storedValue: "gpt-6.2-sol") == .gpt62Sol)
         #expect(GPTModel(storedValue: "gpt-6.1-terra") == .gpt61Terra)
         #expect(GPTModel(storedValue: "gpt-6-luna") == .gpt6Luna)
 
-        #expect(GPTModel(storedValue: "gpt-6-sol") == .gpt61Sol)
-        #expect(GPTModel(storedValue: "gpt-5.6-sol") == .gpt61Sol)
+        #expect(GPTModel(storedValue: "gpt-6-astra") == .gpt62Astra)
+        #expect(GPTModel(storedValue: "gpt-6.1-sol") == .gpt62Sol)
+        #expect(GPTModel(storedValue: "gpt-6-sol") == .gpt62Sol)
+        #expect(GPTModel(storedValue: "gpt-5.6-sol") == .gpt62Sol)
         #expect(GPTModel(storedValue: "gpt-5.6-terra") == .gpt61Terra)
         #expect(GPTModel(storedValue: "gpt-5.6-luna") == .gpt6Luna)
-        #expect(GPTModel(storedValue: "gpt-5.5") == .gpt6Astra)
-        #expect(GPTModel(storedValue: "gpt-5.4") == .gpt6Astra)
-        #expect(GPTModel(storedValue: "gpt-5.2") == .gpt6Astra)
-        #expect(GPTModel(storedValue: "gpt-5") == .gpt6Astra)
-        #expect(GPTModel(storedValue: "o3") == .gpt6Astra)
+        #expect(GPTModel(storedValue: "gpt-5.5") == .gpt62Astra)
+        #expect(GPTModel(storedValue: "gpt-5.4") == .gpt62Astra)
+        #expect(GPTModel(storedValue: "gpt-5.2") == .gpt62Astra)
+        #expect(GPTModel(storedValue: "gpt-5") == .gpt62Astra)
+        #expect(GPTModel(storedValue: "o3") == .gpt62Astra)
         #expect(GPTModel(storedValue: "gpt-5.4-mini") == .gpt6Luna)
         #expect(GPTModel(storedValue: "gpt-5-mini") == .gpt6Luna)
         #expect(GPTModel(storedValue: "gpt-5-nano") == .gpt6Luna)
-        #expect(GPTModel(storedValue: "gpt-4.1") == .gpt61Sol)
+        #expect(GPTModel(storedValue: "gpt-4.1") == .gpt62Sol)
         #expect(GPTModel(storedValue: "gpt-4.1-mini") == .gpt6Luna)
-        #expect(GPTModel(storedValue: "gpt-4o") == .gpt61Sol)
+        #expect(GPTModel(storedValue: "gpt-4o") == .gpt62Sol)
         #expect(GPTModel(storedValue: "gpt-4o-mini") == .gpt6Luna)
         #expect(GPTModel(storedValue: "retired-model") == nil)
 
@@ -63,6 +67,7 @@ struct SpeechToTypeTests {
         #expect(AnthropicModel(storedValue: "claude-sonnet-5-5") == .claudeSonnet55)
         #expect(AnthropicModel(storedValue: "claude-haiku-5-5") == .claudeHaiku55)
 
+        #expect(AnthropicModel(storedValue: "claude-fable-5-2") == .claudeSonnet55)
         #expect(AnthropicModel(storedValue: "claude-fable-5-1") == .claudeSonnet55)
         #expect(AnthropicModel(storedValue: "claude-fable-5") == .claudeSonnet55)
         #expect(AnthropicModel(storedValue: "claude-opus-5") == .claudeOpus55)
@@ -77,31 +82,269 @@ struct SpeechToTypeTests {
         #expect(AnthropicModel(storedValue: "claude-haiku-4-5-20251001") == .claudeHaiku55)
         #expect(AnthropicModel(storedValue: "retired-model") == nil)
 
-        #expect(GeminiModel(storedValue: "gemini-4-argon") == .gemini4Argon)
-        #expect(GeminiModel(storedValue: "gemini-3.8-flash") == .gemini38Flash)
-        #expect(GeminiModel(storedValue: "gemini-3.1-pro-preview") == .gemini31ProPreview)
+        #expect(GeminiModel(storedValue: "gemini-4-carbon") == .gemini4Carbon)
+        #expect(GeminiModel(storedValue: "gemini-4-neon") == .gemini4Neon)
+        #expect(GeminiModel(storedValue: "gemini-4-hydrogen") == .gemini4Hydrogen)
         #expect(GeminiModel(storedValue: "gemini-3.5-flash-lite") == .gemini35FlashLite)
-        #expect(GeminiModel(storedValue: "gemini-3.7-flash") == .gemini38Flash)
-        #expect(GeminiModel(storedValue: "gemini-3.6-flash") == .gemini38Flash)
-        #expect(GeminiModel(storedValue: "gemini-3.1-pro") == .gemini31ProPreview)
+        #expect(GeminiModel(storedValue: "gemini-4-argon") == .gemini4Carbon)
+        #expect(GeminiModel(storedValue: "gemini-3.1-pro-preview") == .gemini4Neon)
+        #expect(GeminiModel(storedValue: "gemini-3.1-pro") == .gemini4Neon)
+        #expect(GeminiModel(storedValue: "gemini-3.8-flash") == .gemini4Hydrogen)
+        #expect(GeminiModel(storedValue: "gemini-3.7-flash") == .gemini4Hydrogen)
+        #expect(GeminiModel(storedValue: "gemini-3.6-flash") == .gemini4Hydrogen)
+        #expect(GeminiModel(storedValue: "gemini-2.5-flash-lite") == .gemini35FlashLite)
         #expect(GeminiModel(storedValue: "retired-model") == nil)
 
-        #expect(GeminiModel.gemini4Argon.rewriteMaxOutputTokens == 32_768)
-        #expect(GeminiModel.gemini4Argon.rewriteThinkingLevel == "LOW")
-        #expect(GeminiModel.gemini4Argon.chatMaxOutputTokens == 65_536)
-        #expect(GeminiModel.gemini4Argon.chatThinkingLevel == "MEDIUM")
-        #expect(GeminiModel.gemini38Flash.rewriteMaxOutputTokens == 8_192)
-        #expect(GeminiModel.gemini38Flash.rewriteThinkingLevel == nil)
-        #expect(GeminiModel.gemini38Flash.chatMaxOutputTokens == nil)
+        #expect(GeminiModel.gemini4Carbon.rewriteMaxOutputTokens == 32_768)
+        #expect(GeminiModel.gemini4Carbon.rewriteThinkingLevel == "LOW")
+        #expect(GeminiModel.gemini4Carbon.chatMaxOutputTokens == 65_536)
+        #expect(GeminiModel.gemini4Carbon.chatThinkingLevel == "MEDIUM")
+        #expect(GeminiModel.gemini4Carbon.needsLongRequestTimeout)
+        #expect(GeminiModel.gemini4Neon.rewriteThinkingLevel == "LOW")
+        #expect(GeminiModel.gemini4Hydrogen.chatThinkingLevel == "MEDIUM")
+        #expect(GeminiModel.gemini35FlashLite.rewriteMaxOutputTokens == 8_192)
+        #expect(GeminiModel.gemini35FlashLite.rewriteThinkingLevel == nil)
+        #expect(GeminiModel.gemini35FlashLite.chatMaxOutputTokens == nil)
+        #expect(!GeminiModel.gemini35FlashLite.needsLongRequestTimeout)
 
         let terraChat = ChatModelSelection(provider: .openAI, modelID: "gpt-5.6-terra")
         #expect(terraChat.upgraded.modelID == GPTModel.gpt61Terra.rawValue)
-        let flashChat = ChatModelSelection(provider: .gemini, modelID: "gemini-3.6-flash")
-        #expect(flashChat.upgraded.modelID == GeminiModel.gemini38Flash.rawValue)
+        let astraChat = ChatModelSelection(provider: .openAI, modelID: "gpt-6-astra")
+        #expect(astraChat.upgraded.modelID == GPTModel.gpt62Astra.rawValue)
+        let flashChat = ChatModelSelection(provider: .gemini, modelID: "gemini-3.8-flash")
+        #expect(flashChat.upgraded.modelID == GeminiModel.gemini4Hydrogen.rawValue)
         let argonChat = ChatModelSelection(provider: .gemini, modelID: "gemini-4-argon")
-        #expect(argonChat.upgraded == argonChat)
-        let fableChat = ChatModelSelection(provider: .anthropic, modelID: "claude-fable-5-1")
+        #expect(argonChat.upgraded.modelID == GeminiModel.gemini4Carbon.rawValue)
+        let fableChat = ChatModelSelection(provider: .anthropic, modelID: "claude-fable-5-2")
         #expect(fableChat.upgraded.modelID == AnthropicModel.claudeSonnet55.rawValue)
     }
 
+    @Test func suspendedEventTapIsRecognized() {
+        #expect(EventTapSuspension.from(eventType: .tapDisabledByTimeout) == .timeout)
+        #expect(EventTapSuspension.from(eventType: .tapDisabledByUserInput) == .userInput)
+        #expect(EventTapSuspension.from(eventType: .keyUp) == nil)
+        #expect(EventTapSuspension.from(eventType: .flagsChanged) == nil)
+    }
+
+    @Test func rightOptionHoldEndsWhenTheOptionFlagClears() {
+        let shortcutKeyCode = Int(kVK_RightOption)
+        var tracker = PushToTalkTracker()
+
+        let began = tracker.handle(
+            kind: .flagsChanged,
+            keyCode: shortcutKeyCode,
+            flags: ShortcutModifiers(option: true),
+            shortcutKeyCode: shortcutKeyCode,
+            shortcutIsModifierOnly: true,
+            modifiersMatch: true
+        )
+        #expect(began == .began)
+        #expect(tracker.isDown)
+
+        // Extra modifier while held does not release.
+        let stillHeld = tracker.handle(
+            kind: .flagsChanged,
+            keyCode: Int(kVK_Shift),
+            flags: ShortcutModifiers(option: true, shift: true),
+            shortcutKeyCode: shortcutKeyCode,
+            shortcutIsModifierOnly: true,
+            modifiersMatch: true
+        )
+        #expect(stillHeld == .none)
+        #expect(tracker.isDown)
+
+        // The key-up often arrives with keyCode 0 once the tap has been stalled.
+        let ended = tracker.handle(
+            kind: .flagsChanged,
+            keyCode: 0,
+            flags: ShortcutModifiers(),
+            shortcutKeyCode: shortcutKeyCode,
+            shortcutIsModifierOnly: true,
+            modifiersMatch: true
+        )
+        #expect(ended == .ended)
+        #expect(!tracker.isDown)
+    }
+
+    @Test func rightOptionDoesNotStartWhileAnotherModifierIsDown() {
+        var tracker = PushToTalkTracker()
+        let change = tracker.handle(
+            kind: .flagsChanged,
+            keyCode: Int(kVK_RightOption),
+            flags: ShortcutModifiers(command: true, option: true),
+            shortcutKeyCode: Int(kVK_RightOption),
+            shortcutIsModifierOnly: true,
+            modifiersMatch: false
+        )
+        #expect(change == .none)
+        #expect(!tracker.isDown)
+    }
+
+    @Test func regularKeyHoldTracksKeyUp() {
+        var tracker = PushToTalkTracker()
+        let flags = ShortcutModifiers(option: true)
+        let space = Int(kVK_Space)
+        #expect(tracker.handle(kind: .keyDown, keyCode: space, flags: flags, shortcutKeyCode: space, shortcutIsModifierOnly: false, modifiersMatch: true) == .began)
+        #expect(tracker.handle(kind: .keyUp, keyCode: space, flags: flags, shortcutKeyCode: space, shortcutIsModifierOnly: false, modifiersMatch: true) == .ended)
+        #expect(!tracker.isDown)
+    }
+
+    @Test func releaseProcessedBeforePressDoesNotStart() {
+        var session = HoldSession()
+        let id = session.begin()
+        // #expect cannot call a mutating method; the macro captures the value as immutable.
+        let endedBeforeConfirm = session.end(id)
+        let startedAfterEnd = session.confirmBegin(id)
+        #expect(!endedBeforeConfirm)
+        #expect(!startedAfterEnd)
+        #expect(!session.recording)
+    }
+
+    @Test func pressThenReleaseStopsOnce() {
+        var session = HoldSession()
+        let id = session.begin()
+        let started = session.confirmBegin(id)
+        let stopped = session.end(id)
+        let stoppedAgain = session.end(id)
+        #expect(started)
+        #expect(stopped)
+        #expect(!stoppedAgain)
+        #expect(!session.recording)
+    }
+
+    /// Right Option is the default hold key. While it is down, `keyState` for the
+    /// right keycode stays false and the left keycode reads true. The old poll
+    /// treated that as "key up" and ended the hold after two ticks, about a second
+    /// in, before any transcript was produced.
+    @Test func rightOptionHoldSurvivesTheKeyStateQuirk() {
+        let flags = DeviceModifierBits.rightOption.rawValue | CGEventFlags.maskAlternate.rawValue
+        let verdict = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: flags,
+            keyIsDown: false
+        )
+        #expect(verdict == .held)
+
+        var watch = HoldWatch()
+        // Healthy tap: a released reading must not stop the hold.
+        let whileHealthy = watch.observe(.released)
+        #expect(!whileHealthy)
+
+        watch.noteTapSuspended()
+        let stillDown = watch.observe(verdict)
+        let stillDownAgain = watch.observe(verdict)
+        #expect(!stillDown)
+        #expect(!stillDownAgain)
+    }
+
+    @Test func genericOptionFlagWithoutDeviceBitsDoesNotCountAsReleased() {
+        let verdict = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: CGEventFlags.maskAlternate.rawValue,
+            keyIsDown: false
+        )
+        #expect(verdict == .uncertain)
+
+        var watch = HoldWatch()
+        watch.noteTapSuspended()
+        let first = watch.observe(verdict)
+        let second = watch.observe(verdict)
+        #expect(!first)
+        #expect(!second)
+    }
+
+    @Test func suspendedTapEndsTheHoldOnlyWhenTheKeyIsDefinitelyUp() {
+        var watch = HoldWatch()
+        watch.noteTapSuspended()
+        let first = watch.observe(.released)
+        #expect(!first)
+        let second = watch.observe(.released)
+        #expect(second)
+
+        var uncertain = HoldWatch()
+        uncertain.noteTapSuspended()
+        let held = uncertain.observe(.held)
+        let unknown = uncertain.observe(.uncertain)
+        #expect(!held)
+        #expect(!unknown)
+
+        // A real key event means the tap is delivering the release itself.
+        var recovered = HoldWatch()
+        recovered.noteTapSuspended()
+        recovered.noteShortcutStillHeld()
+        let afterEvent = recovered.observe(.released)
+        #expect(!afterEvent)
+    }
+
+    @Test func everySupportedHotkeyStaysHeldWhileItsKeyIsDown() {
+        let option = CGEventFlags.maskAlternate.rawValue
+        let control = CGEventFlags.maskControl.rawValue
+        let shift = CGEventFlags.maskShift.rawValue
+        let command = CGEventFlags.maskCommand.rawValue
+        let cases: [(Int, Bool, UInt64, Bool)] = [
+            (Int(kVK_RightOption), true, DeviceModifierBits.rightOption.rawValue | option, false),
+            (Int(kVK_Option), true, DeviceModifierBits.leftOption.rawValue | option, false),
+            (Int(kVK_RightControl), true, DeviceModifierBits.rightControl.rawValue | control, false),
+            (Int(kVK_Control), true, DeviceModifierBits.leftControl.rawValue | control, false),
+            (Int(kVK_RightShift), true, DeviceModifierBits.rightShift.rawValue | shift, false),
+            (Int(kVK_Shift), true, DeviceModifierBits.leftShift.rawValue | shift, false),
+            (Int(kVK_RightCommand), true, DeviceModifierBits.rightCommand.rawValue | command, false),
+            (Int(kVK_Command), true, DeviceModifierBits.leftCommand.rawValue | command, false),
+            (Int(kVK_F5), false, 0, true),
+            (Int(kVK_Space), false, option, true)
+        ]
+        for item in cases {
+            let verdict = PhysicalHold.verdict(
+                keyCode: item.0,
+                isModifierOnly: item.1,
+                flagsRaw: item.2,
+                keyIsDown: item.3
+            )
+            #expect(verdict == .held)
+        }
+    }
+
+    @Test func releasedModifierIsRecognizedFromTheDeviceBit() {
+        let rightReleased = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: 0,
+            keyIsDown: true
+        )
+        #expect(rightReleased == .released)
+
+        // The other side's bit must not keep this side's hold alive.
+        let onlyLeft = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: DeviceModifierBits.leftOption.rawValue | CGEventFlags.maskAlternate.rawValue,
+            keyIsDown: false
+        )
+        #expect(onlyLeft == .released)
+    }
+
+    @Test func holdWallClockStillTranscribesWhenTheFileClockIsShort() {
+        let heldForASecond = BatchRecordingDecision.decide(
+            fileAvailable: true,
+            fileDuration: 0.2,
+            holdDuration: 1.0
+        )
+        #expect(heldForASecond == .transcribe)
+
+        let accidentalTap = BatchRecordingDecision.decide(
+            fileAvailable: true,
+            fileDuration: 0.1,
+            holdDuration: 0.2
+        )
+        #expect(accidentalTap == .tooShort)
+
+        let missingFile = BatchRecordingDecision.decide(
+            fileAvailable: false,
+            fileDuration: 0,
+            holdDuration: 1.0
+        )
+        #expect(missingFile == .noFile)
+    }
 }

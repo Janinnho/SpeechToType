@@ -58,6 +58,12 @@ final class OpenAIRealtimeService: RealtimeTranscriber {
     private let audioEngine = AVAudioEngine()
     private var converter: AVAudioConverter?
     private var targetFormat: AVAudioFormat?
+    private var tapInstalled = false
+    /// Orders `start` and `stop`. A release can land before `audioEngine.start()`
+    /// returns; without this queue the stop runs first and the engine is left running.
+    private let sessionQueue = DispatchQueue(label: "speechtotype.openai-realtime")
+    private static let sessionQueueKey = DispatchSpecificKey<UInt8>()
+    private var didInstallSessionQueueKey = false
 
     // MARK: - Shared state (everything below is guarded by `lock`)
 
@@ -96,17 +102,48 @@ final class OpenAIRealtimeService: RealtimeTranscriber {
         apiKey = key
         // Snapshot the settings once so a change mid-dictation can't half-apply.
         sessionPayload = Self.sessionUpdatePayload(from: settings)
+        prepareSessionQueue()
 
-        connect(candidate: 0)
-
-        do {
-            try startAudio()
-        } catch {
-            emitError(error)
+        // Device startup blocks. Keep it off the caller (the main run loop owns the
+        // hotkey tap) and on the same queue as `stop`, so a release cannot be skipped.
+        sessionQueue.async {
+            self.lock.lock()
+            let stopping = self.isStopping
+            self.lock.unlock()
+            guard !stopping else { return }
+            self.connect(candidate: 0)
+            do {
+                try self.startAudio()
+            } catch {
+                self.emitError(error)
+            }
         }
     }
 
     func stop() {
+        prepareSessionQueue()
+        // A second stop (the error path calls this from the socket thread while the
+        // first stop is blocked on the session queue) must not queue behind that wait.
+        lock.lock()
+        if isStopping {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        if DispatchQueue.getSpecific(key: Self.sessionQueueKey) != nil {
+            stopOnSessionQueue()
+        } else {
+            sessionQueue.sync { self.stopOnSessionQueue() }
+        }
+    }
+
+    private func prepareSessionQueue() {
+        guard !didInstallSessionQueueKey else { return }
+        sessionQueue.setSpecific(key: Self.sessionQueueKey, value: 1)
+        didInstallSessionQueueKey = true
+    }
+
+    private func stopOnSessionQueue() {
         lock.lock()
         if isStopping {
             lock.unlock()
@@ -404,6 +441,8 @@ final class OpenAIRealtimeService: RealtimeTranscriber {
         converter = AVAudioConverter(from: inputFormat, to: target)
 
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
+            AudioTapThread.begin()
+            defer { AudioTapThread.end() }
             guard let self else { return }
             self.lock.lock()
             let stopping = self.isStopping
@@ -414,14 +453,35 @@ final class OpenAIRealtimeService: RealtimeTranscriber {
             self.lock.unlock()
             self.sendAudio(pcm.base64EncodedString())
         }
+        tapInstalled = true
 
         audioEngine.prepare()
         try audioEngine.start()
+
+        lock.lock()
+        let stopping = isStopping
+        lock.unlock()
+        if stopping {
+            stopAudio()
+        }
     }
 
     private func stopAudio() {
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        let work = {
+            if self.tapInstalled {
+                self.audioEngine.inputNode.removeTap(onBus: 0)
+                self.tapInstalled = false
+            }
+            if self.audioEngine.isRunning {
+                self.audioEngine.stop()
+            }
+        }
+        // stop() waits for the tap callback. Invoking it from that callback deadlocks.
+        if AudioTapThread.isCurrent {
+            sessionQueue.async(execute: work)
+        } else {
+            work()
+        }
     }
 
     /// Converts a hardware-format buffer to PCM16 mono 24 kHz and returns the raw sample

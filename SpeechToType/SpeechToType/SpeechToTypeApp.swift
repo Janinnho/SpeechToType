@@ -119,11 +119,17 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
-            do {
-                try audioRecorder.startRecording()
-            } catch {
-                print("Recording error: \(error)")
-                hotkeyManager.statusMessage = "Fehler bei der Aufnahme"
+            // `record()` can block on the audio device. The event tap lives on the main
+            // run loop, so a stall here is what makes macOS drop the matching key-up.
+            audioRecorder.performOffMain {
+                do {
+                    try audioRecorder.startRecording()
+                } catch {
+                    DispatchQueue.main.async {
+                        print("Recording error: \(error)")
+                        hotkeyManager.statusMessage = "Fehler bei der Aufnahme"
+                    }
+                }
             }
         }
 
@@ -133,62 +139,94 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
-            guard let (audioURL, duration) = audioRecorder.stopRecording() else {
-                hotkeyManager.statusMessage = "Keine Aufnahme verfügbar"
-                return
-            }
-
-            guard duration >= 0.5 else {
-                hotkeyManager.statusMessage = "Aufnahme zu kurz"
-                audioRecorder.cleanupRecording(at: audioURL)
-                return
-            }
-
-            hotkeyManager.statusMessage = "Transkribiere..."
+            let model = settings.selectedModel
+            let modelName = settings.speechModelDisplayName
             let source = hotkeyManager.recordingSource
-
-            // Show processing overlay
-            Task { @MainActor in
-                RecordingOverlayWindowController.shared.showProcessing()
+            let holdDuration = hotkeyManager.lastHoldDuration
+            audioRecorder.performOffMain { [weak self] in
+                self?.finishBatchRecording(
+                    audioRecorder: audioRecorder,
+                    hotkeyManager: hotkeyManager,
+                    historyManager: historyManager,
+                    model: model,
+                    modelName: modelName,
+                    source: source,
+                    holdDuration: holdDuration
+                )
             }
+        }
+    }
 
-            Task {
-                do {
-                    let text = try await OpenAIService.shared.transcribe(
-                        audioURL: audioURL,
-                        model: settings.selectedModel
+    /// Batch path after the file has been closed. Runs on the capture queue.
+    nonisolated private func finishBatchRecording(
+        audioRecorder: AudioRecorder,
+        hotkeyManager: HotkeyManager,
+        historyManager: TranscriptionHistoryManager,
+        model: TranscriptionModel,
+        modelName: String,
+        source: RecordingSource,
+        holdDuration: TimeInterval
+    ) {
+        let stopped = audioRecorder.stopRecording()
+        let decision = BatchRecordingDecision.decide(
+            fileAvailable: stopped != nil,
+            fileDuration: stopped?.1 ?? 0,
+            holdDuration: holdDuration
+        )
+        guard decision == .transcribe, let (audioURL, duration) = stopped else {
+            if let url = stopped?.0 {
+                audioRecorder.cleanupRecording(at: url)
+            }
+            DispatchQueue.main.async {
+                RecordingOverlayWindowController.shared.hide()
+                hotkeyManager.statusMessage = decision == .noFile
+                    ? "Keine Aufnahme verfügbar"
+                    : "Aufnahme zu kurz"
+            }
+            return
+        }
+
+        DispatchQueue.main.async {
+            hotkeyManager.statusMessage = "Transkribiere..."
+            RecordingOverlayWindowController.shared.showProcessing()
+        }
+
+        Task {
+            do {
+                let text = try await OpenAIService.shared.transcribe(
+                    audioURL: audioURL,
+                    model: model
+                )
+
+                await MainActor.run {
+                    RecordingOverlayWindowController.shared.hide()
+                    self.deliver(text, from: source)
+
+                    let record = TranscriptionRecord(
+                        text: text,
+                        duration: max(duration, holdDuration),
+                        model: modelName
                     )
+                    historyManager.addRecord(record)
 
-                    await MainActor.run {
-                        RecordingOverlayWindowController.shared.hide()
-                        self?.deliver(text, from: source)
+                    hotkeyManager.statusMessage = "Erfolgreich!"
+                    hotkeyManager.lastError = nil
 
-                        let record = TranscriptionRecord(
-                            text: text,
-                            duration: duration,
-                            model: settings.speechModelDisplayName
-                        )
-                        historyManager.addRecord(record)
-
-                        hotkeyManager.statusMessage = "Erfolgreich!"
-                        hotkeyManager.lastError = nil
-
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                            if !hotkeyManager.isRecording {
-                                hotkeyManager.statusMessage = String(localized: "ready")
-                            }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        if !hotkeyManager.isRecording {
+                            hotkeyManager.statusMessage = String(localized: "ready")
                         }
                     }
-                } catch {
-                    await MainActor.run {
-                        RecordingOverlayWindowController.shared.hide()
-                        hotkeyManager.statusMessage = String(localized: "error")
-                        hotkeyManager.lastError = error.localizedDescription
-                    }
                 }
-
-                audioRecorder.cleanupRecording(at: audioURL)
+            } catch {
+                await MainActor.run {
+                    RecordingOverlayWindowController.shared.hide()
+                    hotkeyManager.statusMessage = String(localized: "error")
+                    hotkeyManager.lastError = error.localizedDescription
+                }
             }
+
+            audioRecorder.cleanupRecording(at: audioURL)
         }
     }
 

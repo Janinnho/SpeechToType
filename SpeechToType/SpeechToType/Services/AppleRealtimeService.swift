@@ -27,6 +27,8 @@ final class AppleRealtimeService: RealtimeTranscriber {
     private init() {}
 
     private let audioEngine = AVAudioEngine()
+    private var tapInstalled = false
+    private let engineLock = NSLock()
     private var analyzer: SpeechAnalyzer?
     private var transcriber: SpeechTranscriber?
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
@@ -95,12 +97,19 @@ final class AppleRealtimeService: RealtimeTranscriber {
         self.converter = converter
 
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: inputFormat) { [weak self] buffer, _ in
-            guard let self, let input = self.convert(buffer) else { return }
+            AudioTapThread.begin()
+            defer { AudioTapThread.end() }
+            guard let self, !self.isStopping, let input = self.convert(buffer) else { return }
             continuation.yield(input)
         }
+        tapInstalled = true
 
         audioEngine.prepare()
         try audioEngine.start()
+        if isStopping {
+            stopAudio()
+            return
+        }
 
         try await analyzer.start(inputSequence: stream)
 
@@ -143,8 +152,7 @@ final class AppleRealtimeService: RealtimeTranscriber {
 
     func stop() {
         isStopping = true
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        stopAudio()
         inputContinuation?.finish()
         inputContinuation = nil
 
@@ -158,5 +166,27 @@ final class AppleRealtimeService: RealtimeTranscriber {
         self.converter = nil
         self.analyzerFormat = nil
         self.recognizerTask = nil
+    }
+
+    /// `AVAudioEngine.stop()` waits for the tap callback. Calling it from that callback
+    /// deadlocks, and `removeTap` throws if nothing was installed.
+    private func stopAudio() {
+        let work = {
+            self.engineLock.lock()
+            let installed = self.tapInstalled
+            self.tapInstalled = false
+            self.engineLock.unlock()
+            if installed {
+                self.audioEngine.inputNode.removeTap(onBus: 0)
+            }
+            if self.audioEngine.isRunning {
+                self.audioEngine.stop()
+            }
+        }
+        if AudioTapThread.isCurrent {
+            DispatchQueue.global(qos: .userInitiated).async(execute: work)
+        } else {
+            work()
+        }
     }
 }
