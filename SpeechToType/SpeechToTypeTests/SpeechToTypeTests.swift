@@ -192,30 +192,43 @@ struct SpeechToTypeTests {
     @Test func releaseProcessedBeforePressDoesNotStart() {
         var session = HoldSession()
         let id = session.begin()
-        #expect(!session.end(id))
-        #expect(!session.confirmBegin(id))
+        // #expect cannot call a mutating method; the macro captures the value as immutable.
+        let endedBeforeConfirm = session.end(id)
+        let startedAfterEnd = session.confirmBegin(id)
+        #expect(!endedBeforeConfirm)
+        #expect(!startedAfterEnd)
         #expect(!session.recording)
     }
 
     @Test func pressThenReleaseStopsOnce() {
         var session = HoldSession()
         let id = session.begin()
-        #expect(session.confirmBegin(id))
-        #expect(session.end(id))
-        #expect(!session.end(id))
+        let started = session.confirmBegin(id)
+        let stopped = session.end(id)
+        let stoppedAgain = session.end(id)
+        #expect(started)
+        #expect(stopped)
+        #expect(!stoppedAgain)
         #expect(!session.recording)
     }
 
     @Test func keyPollRequiresTwoMissesAndIgnoresContinuousMode() {
         var watch = HoldReleaseWatch()
-        #expect(!watch.observe(holdActive: true, continuous: false, physicallyHeld: false))
-        #expect(watch.observe(holdActive: true, continuous: false, physicallyHeld: false))
-        #expect(!watch.observe(holdActive: true, continuous: true, physicallyHeld: false))
-        #expect(!watch.observe(holdActive: false, continuous: false, physicallyHeld: false))
+        let firstMiss = watch.observe(holdActive: true, continuous: false, physicallyHeld: false)
+        let secondMiss = watch.observe(holdActive: true, continuous: false, physicallyHeld: false)
+        let continuous = watch.observe(holdActive: true, continuous: true, physicallyHeld: false)
+        let idle = watch.observe(holdActive: false, continuous: false, physicallyHeld: false)
+        #expect(!firstMiss)
+        #expect(secondMiss)
+        #expect(!continuous)
+        #expect(!idle)
 
         var recovered = HoldReleaseWatch()
-        #expect(!recovered.observe(holdActive: true, continuous: false, physicallyHeld: false))
-        #expect(!recovered.observe(holdActive: true, continuous: false, physicallyHeld: true))
-        #expect(!recovered.observe(holdActive: true, continuous: false, physicallyHeld: false))
+        let miss = recovered.observe(holdActive: true, continuous: false, physicallyHeld: false)
+        let heldAgain = recovered.observe(holdActive: true, continuous: false, physicallyHeld: true)
+        let missAfterHold = recovered.observe(holdActive: true, continuous: false, physicallyHeld: false)
+        #expect(!miss)
+        #expect(!heldAgain)
+        #expect(!missAfterHold)
     }
 }
