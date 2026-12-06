@@ -370,17 +370,15 @@ class AudioRecorder: NSObject, ObservableObject {
             self?.audioLevel = 0.0
         }
 
-        guard let recorder, recorder.isRecording else {
+        // `record()` can return before `isRecording` flips, and a stop queued behind a
+        // slow start used to drop the file here (`isRecording == false`) so a hold that
+        // lasted about a second produced no transcript at all.
+        guard let recorder, let url else {
             return nil
         }
 
         let duration = started.map { Date().timeIntervalSince($0) } ?? recordingDuration
         recorder.stop()
-
-        guard let url else {
-            return nil
-        }
-
         return (url, duration)
     }
 

@@ -48,9 +48,11 @@ field) or `.clipboard`. History is recorded either way.
 - `HotkeyManager` — global CGEvent tap; 3 triggers: direct dictation (hold),
   continuous (double-tap toggle), rewrite (key combo). Calls `onRecordingStarted/Stopped`.
   If macOS suspends the tap (`tapDisabledByTimeout` / `tapDisabledByUserInput`) it is
-  re-enabled in the callback. A hold whose key-up never arrives is ended by polling
-  `CGEventSource.keyState` / `flagsState` (`PushToTalkTracking.swift`). Audio device
-  start/stop runs off the main run loop so the tap is not starved.
+  re-enabled in the callback. Only then, and only when the device-dependent modifier
+  bits (`NX_DEVICERALTKEYMASK` and the other `NX_DEVICE*` masks) say the key is
+  definitely up, a poll ends the hold (`PushToTalkTracking.swift`). `keyState` on a
+  modifier keycode is not used for that decision. Audio device start/stop runs off
+  the main run loop so the tap is not starved.
 - `OpenAIService.transcribe(audioURL:model:)` — **batch** transcription router by
   `settings.speechModelProvider`: `.openAI`, `.local` (self-hosted Whisper), `.appleSpeech`,
   `.gemini` (Gemini 3.5 Transcribe via the Interactions API), `.azureFoundry` (Azure

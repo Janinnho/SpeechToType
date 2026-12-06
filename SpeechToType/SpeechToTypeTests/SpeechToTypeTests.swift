@@ -212,23 +212,139 @@ struct SpeechToTypeTests {
         #expect(!session.recording)
     }
 
-    @Test func keyPollRequiresTwoMissesAndIgnoresContinuousMode() {
-        var watch = HoldReleaseWatch()
-        let firstMiss = watch.observe(holdActive: true, continuous: false, physicallyHeld: false)
-        let secondMiss = watch.observe(holdActive: true, continuous: false, physicallyHeld: false)
-        let continuous = watch.observe(holdActive: true, continuous: true, physicallyHeld: false)
-        let idle = watch.observe(holdActive: false, continuous: false, physicallyHeld: false)
-        #expect(!firstMiss)
-        #expect(secondMiss)
-        #expect(!continuous)
-        #expect(!idle)
+    /// Right Option is the default hold key. While it is down, `keyState` for the
+    /// right keycode stays false and the left keycode reads true. The old poll
+    /// treated that as "key up" and ended the hold after two ticks, about a second
+    /// in, before any transcript was produced.
+    @Test func rightOptionHoldSurvivesTheKeyStateQuirk() {
+        let flags = DeviceModifierBits.rightOption.rawValue | CGEventFlags.maskAlternate.rawValue
+        let verdict = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: flags,
+            keyIsDown: false
+        )
+        #expect(verdict == .held)
 
-        var recovered = HoldReleaseWatch()
-        let miss = recovered.observe(holdActive: true, continuous: false, physicallyHeld: false)
-        let heldAgain = recovered.observe(holdActive: true, continuous: false, physicallyHeld: true)
-        let missAfterHold = recovered.observe(holdActive: true, continuous: false, physicallyHeld: false)
-        #expect(!miss)
-        #expect(!heldAgain)
-        #expect(!missAfterHold)
+        var watch = HoldWatch()
+        // Healthy tap: a released reading must not stop the hold.
+        let whileHealthy = watch.observe(.released)
+        #expect(!whileHealthy)
+
+        watch.noteTapSuspended()
+        let stillDown = watch.observe(verdict)
+        let stillDownAgain = watch.observe(verdict)
+        #expect(!stillDown)
+        #expect(!stillDownAgain)
+    }
+
+    @Test func genericOptionFlagWithoutDeviceBitsDoesNotCountAsReleased() {
+        let verdict = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: CGEventFlags.maskAlternate.rawValue,
+            keyIsDown: false
+        )
+        #expect(verdict == .uncertain)
+
+        var watch = HoldWatch()
+        watch.noteTapSuspended()
+        let first = watch.observe(verdict)
+        let second = watch.observe(verdict)
+        #expect(!first)
+        #expect(!second)
+    }
+
+    @Test func suspendedTapEndsTheHoldOnlyWhenTheKeyIsDefinitelyUp() {
+        var watch = HoldWatch()
+        watch.noteTapSuspended()
+        let first = watch.observe(.released)
+        #expect(!first)
+        let second = watch.observe(.released)
+        #expect(second)
+
+        var uncertain = HoldWatch()
+        uncertain.noteTapSuspended()
+        let held = uncertain.observe(.held)
+        let unknown = uncertain.observe(.uncertain)
+        #expect(!held)
+        #expect(!unknown)
+
+        // A real key event means the tap is delivering the release itself.
+        var recovered = HoldWatch()
+        recovered.noteTapSuspended()
+        recovered.noteShortcutStillHeld()
+        let afterEvent = recovered.observe(.released)
+        #expect(!afterEvent)
+    }
+
+    @Test func everySupportedHotkeyStaysHeldWhileItsKeyIsDown() {
+        let option = CGEventFlags.maskAlternate.rawValue
+        let control = CGEventFlags.maskControl.rawValue
+        let shift = CGEventFlags.maskShift.rawValue
+        let command = CGEventFlags.maskCommand.rawValue
+        let cases: [(Int, Bool, UInt64, Bool)] = [
+            (Int(kVK_RightOption), true, DeviceModifierBits.rightOption.rawValue | option, false),
+            (Int(kVK_Option), true, DeviceModifierBits.leftOption.rawValue | option, false),
+            (Int(kVK_RightControl), true, DeviceModifierBits.rightControl.rawValue | control, false),
+            (Int(kVK_Control), true, DeviceModifierBits.leftControl.rawValue | control, false),
+            (Int(kVK_RightShift), true, DeviceModifierBits.rightShift.rawValue | shift, false),
+            (Int(kVK_Shift), true, DeviceModifierBits.leftShift.rawValue | shift, false),
+            (Int(kVK_RightCommand), true, DeviceModifierBits.rightCommand.rawValue | command, false),
+            (Int(kVK_Command), true, DeviceModifierBits.leftCommand.rawValue | command, false),
+            (Int(kVK_F5), false, 0, true),
+            (Int(kVK_Space), false, option, true)
+        ]
+        for item in cases {
+            let verdict = PhysicalHold.verdict(
+                keyCode: item.0,
+                isModifierOnly: item.1,
+                flagsRaw: item.2,
+                keyIsDown: item.3
+            )
+            #expect(verdict == .held)
+        }
+    }
+
+    @Test func releasedModifierIsRecognizedFromTheDeviceBit() {
+        let rightReleased = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: 0,
+            keyIsDown: true
+        )
+        #expect(rightReleased == .released)
+
+        // The other side's bit must not keep this side's hold alive.
+        let onlyLeft = PhysicalHold.verdict(
+            keyCode: Int(kVK_RightOption),
+            isModifierOnly: true,
+            flagsRaw: DeviceModifierBits.leftOption.rawValue | CGEventFlags.maskAlternate.rawValue,
+            keyIsDown: false
+        )
+        #expect(onlyLeft == .released)
+    }
+
+    @Test func holdWallClockStillTranscribesWhenTheFileClockIsShort() {
+        let heldForASecond = BatchRecordingDecision.decide(
+            fileAvailable: true,
+            fileDuration: 0.2,
+            holdDuration: 1.0
+        )
+        #expect(heldForASecond == .transcribe)
+
+        let accidentalTap = BatchRecordingDecision.decide(
+            fileAvailable: true,
+            fileDuration: 0.1,
+            holdDuration: 0.2
+        )
+        #expect(accidentalTap == .tooShort)
+
+        let missingFile = BatchRecordingDecision.decide(
+            fileAvailable: false,
+            fileDuration: 0,
+            holdDuration: 1.0
+        )
+        #expect(missingFile == .noFile)
     }
 }

@@ -2,9 +2,9 @@
 //  PushToTalkTracking.swift
 //  SpeechToType
 //
-//  Pure hold-to-talk decisions. The event tap and a key-state poll both use these
-//  types, so a key-up that never arrives (the tap was disabled, or flagsChanged was
-//  dropped) still ends the hold, and a release that is processed before the queued
+//  Pure hold-to-talk decisions. A key-up lost while the event tap is suspended can
+//  still end the hold, but only after the tap was actually disabled and only when
+//  the hardware flags say the key is up. A release processed before the queued
 //  press cannot leave recording running.
 //
 
@@ -173,30 +173,171 @@ nonisolated struct HoldSession: Equatable {
     }
 }
 
-/// While a hold is active, the actual key is polled. One empty reading is not
-/// enough (the HID state can lag the event); the second one ends the hold.
-nonisolated struct HoldReleaseWatch: Equatable {
-    static let pollsRequired = 2
-    private(set) var missedPolls = 0
+/// Device-dependent modifier bits (`NX_DEVICE*KEYMASK` in IOLLEvent.h). They sit in
+/// the low 16 bits of `CGEventFlags`. `CGEventSource.keyState` for a modifier keycode
+/// is not usable here: the right-hand key often reads as up, and the left-hand keycode
+/// can read as down while only the right key is held. These bits name the actual side.
+nonisolated struct DeviceModifierBits: OptionSet {
+    var rawValue: UInt64
 
-    mutating func reset() {
-        missedPolls = 0
+    static let leftControl = DeviceModifierBits(rawValue: 0x0000_0001)
+    static let leftShift = DeviceModifierBits(rawValue: 0x0000_0002)
+    static let rightShift = DeviceModifierBits(rawValue: 0x0000_0004)
+    static let leftCommand = DeviceModifierBits(rawValue: 0x0000_0008)
+    static let rightCommand = DeviceModifierBits(rawValue: 0x0000_0010)
+    static let leftOption = DeviceModifierBits(rawValue: 0x0000_0020)
+    static let rightOption = DeviceModifierBits(rawValue: 0x0000_0040)
+    static let rightControl = DeviceModifierBits(rawValue: 0x0000_2000)
+}
+
+/// What a physical-key snapshot says. `.uncertain` must be treated as still held:
+/// a watchdog that ends on it cuts off a key the user has not released.
+nonisolated enum HoldKeyVerdict: Equatable {
+    case held
+    case released
+    case uncertain
+}
+
+/// Interprets one snapshot of the hardware modifier flags and, for a normal key,
+/// `CGEventSource.keyState`. Modifier-only shortcuts ignore `keyIsDown`.
+nonisolated enum PhysicalHold {
+    static func verdict(
+        keyCode: Int,
+        isModifierOnly: Bool,
+        flagsRaw: UInt64,
+        keyIsDown: Bool?
+    ) -> HoldKeyVerdict {
+        if isModifierOnly {
+            return modifierVerdict(keyCode: keyCode, flagsRaw: flagsRaw)
+        }
+        guard let keyIsDown else { return .uncertain }
+        return keyIsDown ? .held : .released
     }
 
-    mutating func observe(holdActive: Bool, continuous: Bool, physicallyHeld: Bool) -> Bool {
-        guard holdActive, !continuous else {
-            missedPolls = 0
+    private static func modifierVerdict(keyCode: Int, flagsRaw: UInt64) -> HoldKeyVerdict {
+        let device = DeviceModifierBits(rawValue: flagsRaw)
+        switch keyCode {
+        case Int(kVK_RightOption):
+            return side(
+                deviceOn: device.contains(.rightOption),
+                otherSideOn: device.contains(.leftOption),
+                genericOn: flagsRaw & CGEventFlags.maskAlternate.rawValue != 0
+            )
+        case Int(kVK_Option):
+            return side(
+                deviceOn: device.contains(.leftOption),
+                otherSideOn: device.contains(.rightOption),
+                genericOn: flagsRaw & CGEventFlags.maskAlternate.rawValue != 0
+            )
+        case Int(kVK_RightControl):
+            return side(
+                deviceOn: device.contains(.rightControl),
+                otherSideOn: device.contains(.leftControl),
+                genericOn: flagsRaw & CGEventFlags.maskControl.rawValue != 0
+            )
+        case Int(kVK_Control):
+            return side(
+                deviceOn: device.contains(.leftControl),
+                otherSideOn: device.contains(.rightControl),
+                genericOn: flagsRaw & CGEventFlags.maskControl.rawValue != 0
+            )
+        case Int(kVK_RightShift):
+            return side(
+                deviceOn: device.contains(.rightShift),
+                otherSideOn: device.contains(.leftShift),
+                genericOn: flagsRaw & CGEventFlags.maskShift.rawValue != 0
+            )
+        case Int(kVK_Shift):
+            return side(
+                deviceOn: device.contains(.leftShift),
+                otherSideOn: device.contains(.rightShift),
+                genericOn: flagsRaw & CGEventFlags.maskShift.rawValue != 0
+            )
+        case Int(kVK_RightCommand):
+            return side(
+                deviceOn: device.contains(.rightCommand),
+                otherSideOn: device.contains(.leftCommand),
+                genericOn: flagsRaw & CGEventFlags.maskCommand.rawValue != 0
+            )
+        case Int(kVK_Command):
+            return side(
+                deviceOn: device.contains(.leftCommand),
+                otherSideOn: device.contains(.rightCommand),
+                genericOn: flagsRaw & CGEventFlags.maskCommand.rawValue != 0
+            )
+        default:
+            return .uncertain
+        }
+    }
+
+    /// The side bit wins. The opposite side's bit means this side is up. A generic
+    /// flag with no device bits at all is not proof either way (some flag sources
+    /// drop the device bits), so the hold stays up.
+    private static func side(deviceOn: Bool, otherSideOn: Bool, genericOn: Bool) -> HoldKeyVerdict {
+        if deviceOn { return .held }
+        if otherSideOn { return .released }
+        if genericOn { return .uncertain }
+        return .released
+    }
+}
+
+/// Ends a hold only after the event tap was suspended and two snapshots in a row
+/// say the key is definitely up. A poll during normal operation never ends a hold,
+/// and `.uncertain` never counts as a release. That is what kept a held Right Option
+/// from being cut off when `keyState` reported it up.
+nonisolated struct HoldWatch: Equatable {
+    static let pollsRequired = 2
+    private(set) var isRecoveringTap = false
+    private var releasedPolls = 0
+
+    mutating func reset() {
+        isRecoveringTap = false
+        releasedPolls = 0
+    }
+
+    mutating func noteTapSuspended() {
+        isRecoveringTap = true
+    }
+
+    /// A real key event arrived, so the tap is delivering again and will report the release.
+    mutating func noteShortcutStillHeld() {
+        isRecoveringTap = false
+        releasedPolls = 0
+    }
+
+    mutating func observe(_ reading: HoldKeyVerdict) -> Bool {
+        guard isRecoveringTap else {
+            releasedPolls = 0
             return false
         }
-        if physicallyHeld {
-            missedPolls = 0
+        switch reading {
+        case .held, .uncertain:
+            releasedPolls = 0
+            return false
+        case .released:
+            releasedPolls += 1
+            if releasedPolls >= Self.pollsRequired {
+                releasedPolls = 0
+                return true
+            }
             return false
         }
-        missedPolls += 1
-        if missedPolls >= Self.pollsRequired {
-            missedPolls = 0
-            return true
-        }
-        return false
+    }
+}
+
+/// Whether a finished hold is worth sending to the transcription API.
+/// `fileDuration` starts only once `AVAudioRecorder.record()` returns, so a hold
+/// the user kept for a second can still produce a short file when the device was slow.
+nonisolated enum BatchRecordingDecision: Equatable {
+    case transcribe
+    case tooShort
+    case noFile
+
+    static let minimumDuration: TimeInterval = 0.5
+
+    static func decide(fileAvailable: Bool, fileDuration: TimeInterval, holdDuration: TimeInterval) -> BatchRecordingDecision {
+        guard fileAvailable else { return .noFile }
+        if max(fileDuration, holdDuration) >= minimumDuration { return .transcribe }
+        return .tooShort
     }
 }

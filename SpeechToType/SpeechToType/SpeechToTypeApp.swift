@@ -142,6 +142,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             let model = settings.selectedModel
             let modelName = settings.speechModelDisplayName
             let source = hotkeyManager.recordingSource
+            let holdDuration = hotkeyManager.lastHoldDuration
             audioRecorder.performOffMain { [weak self] in
                 self?.finishBatchRecording(
                     audioRecorder: audioRecorder,
@@ -149,7 +150,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     historyManager: historyManager,
                     model: model,
                     modelName: modelName,
-                    source: source
+                    source: source,
+                    holdDuration: holdDuration
                 )
             }
         }
@@ -162,19 +164,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         historyManager: TranscriptionHistoryManager,
         model: TranscriptionModel,
         modelName: String,
-        source: RecordingSource
+        source: RecordingSource,
+        holdDuration: TimeInterval
     ) {
-        guard let (audioURL, duration) = audioRecorder.stopRecording() else {
-            DispatchQueue.main.async {
-                hotkeyManager.statusMessage = "Keine Aufnahme verfügbar"
+        let stopped = audioRecorder.stopRecording()
+        let decision = BatchRecordingDecision.decide(
+            fileAvailable: stopped != nil,
+            fileDuration: stopped?.1 ?? 0,
+            holdDuration: holdDuration
+        )
+        guard decision == .transcribe, let (audioURL, duration) = stopped else {
+            if let url = stopped?.0 {
+                audioRecorder.cleanupRecording(at: url)
             }
-            return
-        }
-
-        guard duration >= 0.5 else {
-            audioRecorder.cleanupRecording(at: audioURL)
             DispatchQueue.main.async {
-                hotkeyManager.statusMessage = "Aufnahme zu kurz"
+                RecordingOverlayWindowController.shared.hide()
+                hotkeyManager.statusMessage = decision == .noFile
+                    ? "Keine Aufnahme verfügbar"
+                    : "Aufnahme zu kurz"
             }
             return
         }
@@ -197,7 +204,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                     let record = TranscriptionRecord(
                         text: text,
-                        duration: duration,
+                        duration: max(duration, holdDuration),
                         model: modelName
                     )
                     historyManager.addRecord(record)
