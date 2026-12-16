@@ -348,3 +348,30 @@ struct SpeechToTypeTests {
         #expect(missingFile == .noFile)
     }
 }
+
+@MainActor
+struct MeetingTests {
+    @Test func mainSidebarIncludesMeeting() {
+        #expect(ContentTab.allCases.contains(.meeting))
+        #expect(ContentTab.meeting.rawValue == "meeting")
+        _ = ContentView().body
+    }
+
+    @Test func splitPreservesUnicodeAndOrder() {
+        let input = "Äpfel 🍏\nZweite Zeile und einlangesWort"
+        let chunks = MeetingProcessing.parts(input, limit: 6)
+        #expect(chunks.joined() == input)
+        #expect(chunks.allSatisfy { !$0.isEmpty && $0.count <= 6 })
+    }
+
+    @Test func longQuestionIncludesLastExcerpt() async throws {
+        var seen = [String]()
+        let answer = try await MeetingProcessing.analyze("abcdefghijklmno", prompt: "Who?", limit: 8) { text, prompt in
+            seen.append(text)
+            #expect(prompt.contains("Who?"))
+            return String(text.suffix(1))
+        }
+        #expect(seen == ["abcdefgh", "ijklmno", "h\no"])
+        #expect(answer == "o")
+    }
+}
