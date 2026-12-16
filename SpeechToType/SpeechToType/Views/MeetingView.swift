@@ -24,6 +24,10 @@ final class MeetingSession: ObservableObject {
     var busy: Bool { !status.isEmpty }
     var source: LocalizedStringKey { system ? "mtBoth" : "mtMic" }
 
+    deinit {
+        if let owned { try? FileManager.default.removeItem(at: owned) }
+    }
+
     func clear() {
         if let owned { try? FileManager.default.removeItem(at: owned) }
         owned = nil
@@ -45,7 +49,18 @@ final class MeetingSession: ObservableObject {
             defer { status = ""; task = nil }
             do { try await operation() }
             catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                if let speech = error as? OpenAIError {
+                    switch speech {
+                    case .invalidAPIKey: self.error = String(localized: "rewriteErrorApiKey")
+                    case .networkError(let cause): self.error = cause.localizedDescription
+                    case .invalidResponse: self.error = String(localized: "rewriteErrorInvalidResponse")
+                    case .apiError(let message): self.error = message
+                    default: self.error = error.localizedDescription
+                    }
+                } else {
+                    self.error = error.localizedDescription
+                }
             }
         }
     }

@@ -6,6 +6,8 @@
 //
 
 import Testing
+import SwiftUI
+import AVFoundation
 import CoreGraphics
 import Carbon.HIToolbox
 @testable import SpeechToType
@@ -354,7 +356,46 @@ struct MeetingTests {
     @Test func mainSidebarIncludesMeeting() {
         #expect(ContentTab.allCases.contains(.meeting))
         #expect(ContentTab.meeting.rawValue == "meeting")
-        _ = ContentView().body
+        let defaults = UserDefaults.standard
+        let key = "hasCompletedOnboarding"
+        let old = defaults.object(forKey: key)
+        let previous = AppNavigation.shared.selectedTab
+        defer {
+            defaults.set(old, forKey: key)
+            AppNavigation.shared.selectedTab = previous
+        }
+        defaults.set(true, forKey: key)
+        AppNavigation.shared.selectedTab = .meeting
+        let host = NSHostingView(rootView: ContentView())
+        host.frame = NSRect(x: 0, y: 0, width: 1040, height: 700)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.width >= 860)
+    }
+
+    @Test func exportWAVInTwoSegments() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let wav = base.appendingPathExtension("wav")
+        let part = base.appendingPathExtension("m4a")
+        defer {
+            try? FileManager.default.removeItem(at: wav)
+            try? FileManager.default.removeItem(at: part)
+        }
+        do {
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+            let audio = try AVAudioFile(forWriting: wav, settings: format.settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24000))
+            buffer.frameLength = 24000
+            buffer.floatChannelData?[0].update(repeating: 0, count: 24000)
+            try audio.write(from: buffer)
+            audio.close()
+        }
+        for offset in 0...1 {
+            let last = try await MeetingProcessing.export(wav, to: part, offset: offset, seconds: 1)
+            #expect(last == (offset == 1))
+            let exported = try AVAudioFile(forReading: part)
+            #expect(exported.length > 0)
+            try FileManager.default.removeItem(at: part)
+        }
     }
 
     @Test func splitPreservesUnicodeAndOrder() {
