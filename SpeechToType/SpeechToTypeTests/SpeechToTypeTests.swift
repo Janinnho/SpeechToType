@@ -491,3 +491,55 @@ struct MeetingMediaTests {
         }
     }
 }
+
+@MainActor
+struct MeetingSelectionTests {
+    @Test func configuredBatchOptions() throws {
+        #expect(MeetingSpeech(provider: .openAI, configured: false) == nil)
+        #expect(MeetingSpeech(provider: .gemini, configured: false) == nil)
+        #expect(MeetingSpeech(provider: .local, configured: true, model: "custom", endpoint: "") == nil)
+        #expect(MeetingSpeech(provider: .openAI, configured: true)?.model == TranscriptionModel.gptLiveTranscribe.batchFallback.rawValue)
+        #expect(MeetingSpeech(provider: .gemini, configured: true)?.model == GeminiSpeechModel.transcribeLive.batchFallback.rawValue)
+        let local = try #require(MeetingSpeech(provider: .local, configured: true, model: "custom",
+                                               endpoint: "http://localhost:8000/transcribe"))
+        #expect(local.title.contains("custom"))
+        #expect(!local.title.contains("localhost"))
+        #expect(local.speakers == nil)
+        #expect(throws: MeetingError.self) { try local.validate(current: local, diarize: true) }
+    }
+
+    @Test func pinnedSelectionReachesAudioPipeline() async throws {
+        let selected = try #require(MeetingSpeech(provider: .azureFoundry, configured: true, model: "mai-transcribe-2",
+            endpoint: "https://first.cognitiveservices.azure.com", version: "2025-10-15"))
+        let changed = MeetingSpeech(provider: .azureFoundry, configured: true, model: "mai-transcribe-2",
+            endpoint: "https://second.cognitiveservices.azure.com", version: "2025-10-15")
+        try selected.validate(current: selected, diarize: true)
+        #expect(throws: MeetingError.self) { try selected.validate(current: changed, diarize: true) }
+        let job = MeetingJob(speech: selected, diarize: true)
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/tone.mp3")
+        let (text, _) = try await job.process(file, offset: 0) { part, route, speakers, offset in
+            #expect(part.pathExtension == "m4a")
+            #expect(route == selected)
+            #expect(speakers && offset == 0)
+            return "received"
+        }
+        #expect(text == "received")
+    }
+
+    @Test func meetingSelectionsAreIndependent() {
+        let settings = AppSettings.shared
+        let previous = settings.speechModelProvider
+        let rewrite = settings.rewriteModelSelection
+        let session = MeetingSession()
+        #expect(session.textModel == rewrite)
+        session.speechChoice = MeetingSpeech(provider: .gemini, configured: true)
+        let selected = ChatModelSelection(provider: .ollama, modelID: "custom:local")
+        session.textChoice = selected
+        let route = MeetingText(selection: session.textModel, config: ChatProviderConfig(settings: settings))
+        session.clear()
+        #expect(route.request("transcript", instructions: "task").model == selected)
+        #expect(session.textModel == rewrite)
+        #expect(settings.speechModelProvider == previous)
+        #expect(settings.rewriteModelSelection == rewrite)
+    }
+}

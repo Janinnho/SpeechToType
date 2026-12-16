@@ -48,12 +48,20 @@ class OpenAIService {
 
     private init() {}
 
-    func transcribe(audioURL: URL, model: TranscriptionModel,
-                    speakers: MeetingSpeakers? = nil, offset: Int = 0) async throws -> String {
-        if let speakers, speakers != MeetingSpeakers.configured { throw MeetingError("mtChanged") }
-        let settings = AppSettings.shared
+    func transcribe(audioURL: URL, model: TranscriptionModel) async throws -> String {
+        try await batch(audioURL, provider: AppSettings.shared.speechModelProvider, model: model)
+    }
 
-        switch settings.speechModelProvider {
+    func transcribeMeeting(_ audioURL: URL, selection: MeetingSpeech, diarize: Bool, offset: Int) async throws -> String {
+        try selection.validate(current: MeetingSpeech.option(selection.provider, settings: .shared), diarize: diarize)
+        return try await batch(audioURL, provider: selection.provider, model: .gptTranscribe,
+                               speakerOffset: diarize ? offset : nil)
+    }
+
+    private func batch(_ audioURL: URL, provider: SpeechModelProvider, model: TranscriptionModel,
+                       speakerOffset: Int? = nil) async throws -> String {
+        let settings = AppSettings.shared
+        switch provider {
         case .openAI:
             return try await transcribeWithOpenAI(audioURL: audioURL, model: model, settings: settings)
         case .local:
@@ -63,7 +71,7 @@ class OpenAIService {
         case .gemini:
             return try await transcribeWithGemini(audioURL: audioURL, settings: settings)
         case .azureFoundry:
-            return try await transcribeWithAzureFoundry(audioURL: audioURL, settings: settings, speakerOffset: speakers == nil ? nil : offset)
+            return try await transcribeWithAzureFoundry(audioURL: audioURL, settings: settings, speakerOffset: speakerOffset)
         }
     }
 

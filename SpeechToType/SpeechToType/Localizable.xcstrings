@@ -1,6 +1,74 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "mtDefault": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard aus Einstellungen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use settings default"
+          }
+        }
+      }
+    },
+    "mtUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Modell nicht verfügbar. Auswahl oder Einstellungen prüfen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model unavailable. Check selection or settings."
+          }
+        }
+      }
+    },
+    "mtRestart": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkription zurücksetzen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset transcription"
+          }
+        }
+      }
+    },
+    "mtRestartConfirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bisheriges Transkript löschen und Modellauswahl freigeben? Die Aufnahme bleibt erhalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete the partial transcript and unlock model selection? The recording will be kept."
+          }
+        }
+      }
+    },
     "mtSection": {
       "extractionState": "manual",
       "localizations": {

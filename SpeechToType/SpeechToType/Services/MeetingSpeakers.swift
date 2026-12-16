@@ -22,12 +22,6 @@ struct MeetingSpeakers: Equatable {
         self.version = version
     }
 
-    static var configured: Self? {
-        let settings = AppSettings.shared
-        return Self(provider: settings.speechModelProvider, model: settings.azureFoundryModel,
-                    endpoint: settings.azureFoundryEndpoint, version: settings.azureFoundryApiVersion)
-    }
-
     // https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe
     static func enable(in definition: inout [String: Any]) throws {
         guard var enhanced = definition["enhancedMode"] as? [String: Any] else {
