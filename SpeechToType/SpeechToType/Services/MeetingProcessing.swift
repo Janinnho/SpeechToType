@@ -1,16 +1,45 @@
 import AVFoundation
 
 enum MeetingProcessing {
+    static func processPart(_ source: URL, offset: Int, seconds: Int,
+                            send: (URL) async throws -> String) async throws -> (String, Bool) {
+        guard source.isFileURL, FileManager.default.isReadableFile(atPath: source.path) else {
+            throw MeetingError("mtAccess")
+        }
+        let part = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer { try? FileManager.default.removeItem(at: part) }
+        let last: Bool
+        do {
+            last = try await export(source, to: part, offset: offset, seconds: seconds)
+        } catch {
+            try Task.checkCancellation()
+            throw OpenAIError.apiError(String(localized: "mtFormat") + " " + error.localizedDescription)
+        }
+        try Task.checkCancellation()
+        do { return (try await send(part), last) }
+        catch OpenAIError.noTranscription { return ("", last) }
+    }
+
     static func export(_ url: URL, to destination: URL, offset: Int, seconds: Int) async throws -> Bool {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let tracks = try await asset.loadTracks(withMediaType: .audio)
-        let duration = try await asset.load(.duration)
-        guard !tracks.isEmpty, duration.seconds.isFinite, duration.seconds > Double(offset),
-              let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A)
+        // Copy audio track references only. Video, metadata and artwork never enter the export.
+        let audio = AVMutableComposition()
+        for track in tracks {
+            let range = try await track.load(.timeRange)
+            guard range.duration.seconds.isFinite, range.duration.seconds > 0,
+                  let target = audio.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw MeetingError("mtNoAudio") }
+            try target.insertTimeRange(range, of: track, at: range.start)
+        }
+        guard !tracks.isEmpty else { throw MeetingError("mtNoAudio") }
+        let duration = audio.duration
+        guard duration.seconds.isFinite, duration.seconds > Double(offset),
+              let session = AVAssetExportSession(asset: audio, presetName: AVAssetExportPresetAppleM4A)
         else { throw MeetingError("mtFormat") }
         if tracks.count > 1 {
             let mix = AVMutableAudioMix()
-            mix.inputParameters = tracks.map { track in
+            mix.inputParameters = audio.tracks(withMediaType: .audio).map { track in
                 let params = AVMutableAudioMixInputParameters(track: track)
                 params.setVolume(0.65, at: .zero)
                 return params

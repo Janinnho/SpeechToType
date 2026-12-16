@@ -416,3 +416,78 @@ struct MeetingTests {
         #expect(answer == "o")
     }
 }
+
+@MainActor
+struct MeetingMediaTests {
+    // Synthetic 1s black video and 440 Hz tone generated with ffmpeg.
+    private func fixture(_ name: String) -> URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures").appendingPathComponent(name)
+    }
+
+    @Test(arguments: ["tone.mp4", "tone.mp3"])
+    func onlyAudioReachesService(_ name: String) async throws {
+        let original = fixture(name)
+        var delivered = [URL]()
+        let (text, last) = try await MeetingProcessing.processPart(original, offset: 0, seconds: 45) { part in
+            delivered.append(part)
+            #expect(part != original)
+            #expect(part.pathExtension == "m4a")
+            let tracks = try await AVURLAsset(url: part).load(.tracks)
+            #expect(tracks.map(\.mediaType) == [.audio])
+            let audio = try AVAudioFile(forReading: part)
+            #expect(audio.length > 0)
+            return "ok"
+        }
+        #expect(text == "ok" && last)
+        #expect(delivered.count == 1)
+        #expect(delivered.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        #expect(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    @Test func videoWithoutSoundNeverUploads() async throws {
+        let video = fixture("silent.mp4")
+        #expect(FileManager.default.fileExists(atPath: video.path))
+        do {
+            _ = try await MeetingProcessing.processPart(video, offset: 0, seconds: 45) { _ in
+                Issue.record("Unexpected upload")
+                return ""
+            }
+            Issue.record("Expected missing audio error")
+        } catch OpenAIError.apiError(let message) {
+            #expect(message.contains(String(localized: "mtNoAudio")))
+        }
+    }
+
+    @Test func speakerSupportIsExplicit() throws {
+        func supported(_ provider: SpeechModelProvider, _ model: String = "mai-transcribe-2",
+                       _ version: String = "2025-10-15",
+                       _ endpoint: String = "https://example.cognitiveservices.azure.com/") -> Bool {
+            MeetingSpeakers(provider: provider, model: model, endpoint: endpoint, version: version) != nil
+        }
+        for provider in SpeechModelProvider.allCases {
+            #expect(supported(provider) == (provider == .azureFoundry))
+        }
+        #expect(supported(.azureFoundry, "MAI-Transcribe-2.5"))
+        #expect(!supported(.azureFoundry, "mai-transcribe-2-preview"))
+        #expect(!supported(.azureFoundry, "mai-transcribe-2", "2024-11-15"))
+        #expect(!supported(.azureFoundry, "mai-transcribe-2", "2025-10-15", "https://example.org"))
+        var definition: [String: Any] = ["enhancedMode": ["modelOptions": ["transcribeStyle": "clean"]]]
+        try MeetingSpeakers.enable(in: &definition)
+        #expect((definition["diarization"] as? [String: Bool])?["enabled"] == true)
+        let enhanced = try #require(definition["enhancedMode"] as? [String: Any])
+        let options = try #require(enhanced["modelOptions"] as? [String: String])
+        #expect(options == ["timestamps": "segment", "transcribeStyle": "clean"])
+    }
+
+    @Test func speakerTimesAreAbsoluteAndLabelsLocal() throws {
+        let data = Data(#"{"phrases":[{"speaker":2,"offsetMilliseconds":1250,"durationMilliseconds":600,"text":"Hallo"}]}"#.utf8)
+        let line = try MeetingSpeakers.render(data, offset: 45)
+        #expect(line.contains("[00:00:46.250–00:00:46.850]"))
+        #expect(line.contains("00:00:45.000 · "))
+        #expect(line.hasSuffix("2: Hallo"))
+        #expect(throws: OpenAIError.self) {
+            try MeetingSpeakers.render(Data(#"{"combinedPhrases":[]}"#.utf8), offset: 0)
+        }
+    }
+}

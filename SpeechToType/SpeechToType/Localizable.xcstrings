@@ -1,6 +1,142 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "mtSection": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abschnitt"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Section"
+          }
+        }
+      }
+    },
+    "mtSpeaker": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprecher"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speaker"
+          }
+        }
+      }
+    },
+    "mtDiarize": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprecher trennen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Separate speakers"
+          }
+        }
+      }
+    },
+    "mtScope": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anonyme Sprechernummern gelten nur innerhalb eines 45-Sekunden-Abschnitts. Zeitangaben beziehen sich auf die gesamte Aufnahme."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anonymous speaker numbers apply only within each 45-second section. Times refer to the entire recording."
+          }
+        }
+      }
+    },
+    "mtRequires": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprechertrennung erfordert Azure MAI-Transcribe-2 oder -2.5 mit einem cognitiveservices.azure.com-Ressourcenendpunkt und API 2025-10-15."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speaker separation requires Azure MAI-Transcribe-2 or -2.5 with a cognitiveservices.azure.com resource endpoint and API 2025-10-15."
+          }
+        }
+      }
+    },
+    "mtFormats": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MP4, MOV, MP3, M4A, WAV und weitere von macOS lesbare Medien hier ablegen oder auswählen. Nur der Ton wird verarbeitet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drop or select MP4, MOV, MP3, M4A, WAV or other media readable by macOS. Only audio is processed."
+          }
+        }
+      }
+    },
+    "mtAccess": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kein Dateizugriff. Bitte die Datei lokal speichern und erneut auswählen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cannot access the file. Save it locally and select it again."
+          }
+        }
+      }
+    },
+    "mtNoAudio": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine nutzbare Audiospur gefunden."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No usable audio track found."
+          }
+        }
+      }
+    },
     "meeting": {
       "extractionState": "manual",
       "localizations": {
@@ -415,13 +551,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Audio importieren …"
+            "value": "Medien importieren …"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import audio…"
+            "value": "Import media…"
           }
         }
       }
