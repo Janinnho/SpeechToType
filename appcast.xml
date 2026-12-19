@@ -12,6 +12,29 @@
         -->
 
         <item>
+            <title>Version 3.4</title>
+            <pubDate>Sat, 19 Dec 2026 13:11:50 +0000</pubDate>
+            <sparkle:version>22</sparkle:version>
+            <sparkle:shortVersionString>3.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.2</sparkle:minimumSystemVersion>
+            <description><![CDATA[
+<ul>
+<li>Meetings mit dem Mikrofon aufnehmen und für Online-Meetings bei Bedarf Systemaudio zuschalten. Die App zeigt die Aufnahmequelle an. Bitte vorab die Zustimmung aller Beteiligten einholen.</li>
+<li>MP3, MP4, M4A, WAV, MOV und weitere von macOS unterstützte Dateien auswählen oder ins Fenster ziehen. Bei Videos wird lokal nur der Ton extrahiert.</li>
+<li>Sprach- und Textmodelle direkt im Meeting auswählen. Die Einstellungen für Diktat, Umschreiben und Chat bleiben erhalten. Die Transkription startet erst nach Bestätigung.</li>
+<li>Längere Aufnahmen abschnittsweise transkribieren und nach Unterbrechungen in derselben Sitzung fortsetzen. Bei passenden Azure-MAI-Konfigurationen sind Zeitmarken und anonyme Sprechernummern je Abschnitt verfügbar.</li>
+<li>Zusammenfassungen mit eigenen Anweisungen erstellen und Fragen zum Transkript stellen.</li>
+</ul>
+<p>Aufnahmen sind temporär. Beim Verlassen der Meeting-Seite endet die Aufnahme.</p>
+            ]]></description>
+            <enclosure
+                url="https://github.com/Janinnho/SpeechToType/releases/download/3.4/SpeechToType.dmg"
+                sparkle:edSignature="UoQKSYyaRTFDZL98TDvzGpQYZ8jmCpJbAbbFgK3B9nmXfDsvtRCddARR58YwFXBqIexw5Q+nAOwWZs4sG4XTDQ=="
+                length="9079629"
+                type="application/octet-stream" />
+        </item>
+
+        <item>
             <title>Version 3.3</title>
             <pubDate>Sun, 06 Dec 2026 17:17:01 +0000</pubDate>
             <sparkle:version>21</sparkle:version>
