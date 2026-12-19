@@ -11,6 +11,7 @@ import Combine
 enum ContentTab: String, CaseIterable {
     case home = "home"
     case history = "history"
+    case meeting
     case dictionary = "dictionary"
     case chat = "chat"
     case rewrite = "rewrite"
@@ -20,6 +21,7 @@ enum ContentTab: String, CaseIterable {
         switch self {
         case .home:
             return "house"
+        case .meeting: return "person.2.fill"
         case .history:
             return "clock"
         case .dictionary:
@@ -64,6 +66,7 @@ final class AppNavigation: ObservableObject {
 
 struct ContentView: View {
     @ObservedObject private var navigation = AppNavigation.shared
+    @StateObject private var meeting = MeetingSession()
     @State private var showOnboarding = !UserDefaults.standard.bool(forKey: "hasCompletedOnboarding")
 
     var body: some View {
@@ -102,6 +105,8 @@ struct ContentView: View {
                 switch navigation.selectedTab {
                 case .home:
                     HomeView()
+                case .meeting:
+                    MeetingView(session: meeting)
                 case .history:
                     HistoryView()
                 case .dictionary:

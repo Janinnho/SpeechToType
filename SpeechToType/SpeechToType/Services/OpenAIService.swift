@@ -49,9 +49,19 @@ class OpenAIService {
     private init() {}
 
     func transcribe(audioURL: URL, model: TranscriptionModel) async throws -> String {
-        let settings = AppSettings.shared
+        try await batch(audioURL, provider: AppSettings.shared.speechModelProvider, model: model)
+    }
 
-        switch settings.speechModelProvider {
+    func transcribeMeeting(_ audioURL: URL, selection: MeetingSpeech, diarize: Bool, offset: Int) async throws -> String {
+        try selection.validate(current: MeetingSpeech.option(selection.provider, settings: .shared), diarize: diarize)
+        return try await batch(audioURL, provider: selection.provider, model: .gptTranscribe,
+                               speakerOffset: diarize ? offset : nil)
+    }
+
+    private func batch(_ audioURL: URL, provider: SpeechModelProvider, model: TranscriptionModel,
+                       speakerOffset: Int? = nil) async throws -> String {
+        let settings = AppSettings.shared
+        switch provider {
         case .openAI:
             return try await transcribeWithOpenAI(audioURL: audioURL, model: model, settings: settings)
         case .local:
@@ -61,7 +71,7 @@ class OpenAIService {
         case .gemini:
             return try await transcribeWithGemini(audioURL: audioURL, settings: settings)
         case .azureFoundry:
-            return try await transcribeWithAzureFoundry(audioURL: audioURL, settings: settings)
+            return try await transcribeWithAzureFoundry(audioURL: audioURL, settings: settings, speakerOffset: speakerOffset)
         }
     }
 
@@ -308,7 +318,7 @@ class OpenAIService {
 
     // MARK: - Azure Foundry MAI (LLM Speech) Transcription
 
-    private func transcribeWithAzureFoundry(audioURL: URL, settings: AppSettings) async throws -> String {
+    private func transcribeWithAzureFoundry(audioURL: URL, settings: AppSettings, speakerOffset: Int?) async throws -> String {
         let apiKey = settings.azureFoundryApiKey
         guard !apiKey.isEmpty else {
             throw OpenAIError.invalidAPIKey
@@ -364,6 +374,7 @@ class OpenAIService {
         }
 
         definition["enhancedMode"] = enhancedMode
+        if speakerOffset != nil { try MeetingSpeakers.enable(in: &definition) }
 
         let definitionData = try JSONSerialization.data(withJSONObject: definition)
         let definitionString = String(data: definitionData, encoding: .utf8) ?? "{}"
@@ -391,7 +402,7 @@ class OpenAIService {
 
         request.httpBody = body
 
-        return try await executeAzureTranscriptionRequest(request)
+        return try await executeAzureTranscriptionRequest(request, speakerOffset: speakerOffset)
     }
 
     /// Converts an audio file (e.g. m4a/AAC) to a 16-bit PCM WAV file in a temp location.
@@ -420,8 +431,13 @@ class OpenAIService {
             AVLinearPCMIsBigEndianKey: false
         ]
 
-        let outputFile = try AVAudioFile(forWriting: outputURL, settings: outputSettings)
-        try outputFile.write(from: buffer)
+        do {
+            let outputFile = try AVAudioFile(forWriting: outputURL, settings: outputSettings)
+            try outputFile.write(from: buffer)
+        } catch {
+            try? FileManager.default.removeItem(at: outputURL)
+            throw error
+        }
         return outputURL
     }
 
@@ -509,7 +525,7 @@ class OpenAIService {
 
     // MARK: - Azure Request Execution
 
-    private func executeAzureTranscriptionRequest(_ request: URLRequest) async throws -> String {
+    private func executeAzureTranscriptionRequest(_ request: URLRequest, speakerOffset: Int?) async throws -> String {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
 
@@ -535,6 +551,9 @@ class OpenAIService {
                 throw OpenAIError.apiError("HTTP \(httpResponse.statusCode)")
             }
 
+            if let speakerOffset {
+                return try MeetingSpeakers.render(data, offset: speakerOffset)
+            }
             guard let result = try? JSONDecoder().decode(AzureTranscriptionResponse.self, from: data) else {
                 throw OpenAIError.noTranscription
             }

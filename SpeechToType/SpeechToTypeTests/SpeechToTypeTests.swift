@@ -6,6 +6,8 @@
 //
 
 import Testing
+import SwiftUI
+import AVFoundation
 import CoreGraphics
 import Carbon.HIToolbox
 @testable import SpeechToType
@@ -346,5 +348,198 @@ struct SpeechToTypeTests {
             holdDuration: 1.0
         )
         #expect(missingFile == .noFile)
+    }
+}
+
+@MainActor
+struct MeetingTests {
+    @Test func mainSidebarIncludesMeeting() {
+        #expect(ContentTab.allCases.contains(.meeting))
+        #expect(ContentTab.meeting.rawValue == "meeting")
+        let defaults = UserDefaults.standard
+        let key = "hasCompletedOnboarding"
+        let old = defaults.object(forKey: key)
+        let previous = AppNavigation.shared.selectedTab
+        defer {
+            defaults.set(old, forKey: key)
+            AppNavigation.shared.selectedTab = previous
+        }
+        defaults.set(true, forKey: key)
+        AppNavigation.shared.selectedTab = .meeting
+        let host = NSHostingView(rootView: ContentView())
+        host.frame = NSRect(x: 0, y: 0, width: 1040, height: 700)
+        host.layoutSubtreeIfNeeded()
+        #expect(host.fittingSize.width >= 860)
+    }
+
+    @Test func exportWAVInTwoSegments() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let wav = base.appendingPathExtension("wav")
+        let part = base.appendingPathExtension("m4a")
+        defer {
+            try? FileManager.default.removeItem(at: wav)
+            try? FileManager.default.removeItem(at: part)
+        }
+        do {
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+            let audio = try AVAudioFile(forWriting: wav, settings: format.settings)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 24000))
+            buffer.frameLength = 24000
+            buffer.floatChannelData?[0].update(repeating: 0, count: 24000)
+            try audio.write(from: buffer)
+            audio.close()
+        }
+        for offset in 0...1 {
+            let last = try await MeetingProcessing.export(wav, to: part, offset: offset, seconds: 1)
+            #expect(last == (offset == 1))
+            let exported = try AVAudioFile(forReading: part)
+            #expect(exported.length > 0)
+            try FileManager.default.removeItem(at: part)
+        }
+    }
+
+    @Test func splitPreservesUnicodeAndOrder() {
+        let input = "Äpfel 🍏\nZweite Zeile und einlangesWort"
+        let chunks = MeetingProcessing.parts(input, limit: 6)
+        #expect(chunks.joined() == input)
+        #expect(chunks.allSatisfy { !$0.isEmpty && $0.count <= 6 })
+    }
+
+    @Test func longQuestionIncludesLastExcerpt() async throws {
+        var seen = [String]()
+        let answer = try await MeetingProcessing.analyze("abcdefghijklmno", prompt: "Who?", limit: 8) { text, prompt in
+            seen.append(text)
+            #expect(prompt.contains("Who?"))
+            return String(text.suffix(1))
+        }
+        #expect(seen == ["abcdefgh", "ijklmno", "h\no"])
+        #expect(answer == "o")
+    }
+}
+
+@MainActor
+struct MeetingMediaTests {
+    // Synthetic 1s black video and 440 Hz tone generated with ffmpeg.
+    private func fixture(_ name: String) -> URL {
+        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures").appendingPathComponent(name)
+    }
+
+    @Test(arguments: ["tone.mp4", "tone.mp3"])
+    func onlyAudioReachesService(_ name: String) async throws {
+        let original = fixture(name)
+        var delivered = [URL]()
+        let (text, last) = try await MeetingProcessing.processPart(original, offset: 0, seconds: 45) { part in
+            delivered.append(part)
+            #expect(part != original)
+            #expect(part.pathExtension == "m4a")
+            let tracks = try await AVURLAsset(url: part).load(.tracks)
+            #expect(tracks.map(\.mediaType) == [.audio])
+            let audio = try AVAudioFile(forReading: part)
+            #expect(audio.length > 0)
+            return "ok"
+        }
+        #expect(text == "ok" && last)
+        #expect(delivered.count == 1)
+        #expect(delivered.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        #expect(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    @Test func videoWithoutSoundNeverUploads() async throws {
+        let video = fixture("silent.mp4")
+        #expect(FileManager.default.fileExists(atPath: video.path))
+        do {
+            _ = try await MeetingProcessing.processPart(video, offset: 0, seconds: 45) { _ in
+                Issue.record("Unexpected upload")
+                return ""
+            }
+            Issue.record("Expected missing audio error")
+        } catch OpenAIError.apiError(let message) {
+            #expect(message.contains(String(localized: "mtNoAudio")))
+        }
+    }
+
+    @Test func speakerSupportIsExplicit() throws {
+        func supported(_ provider: SpeechModelProvider, _ model: String = "mai-transcribe-2",
+                       _ version: String = "2025-10-15",
+                       _ endpoint: String = "https://example.cognitiveservices.azure.com/") -> Bool {
+            MeetingSpeakers(provider: provider, model: model, endpoint: endpoint, version: version) != nil
+        }
+        for provider in SpeechModelProvider.allCases {
+            #expect(supported(provider) == (provider == .azureFoundry))
+        }
+        #expect(supported(.azureFoundry, "MAI-Transcribe-2.5"))
+        #expect(!supported(.azureFoundry, "mai-transcribe-2-preview"))
+        #expect(!supported(.azureFoundry, "mai-transcribe-2", "2024-11-15"))
+        #expect(!supported(.azureFoundry, "mai-transcribe-2", "2025-10-15", "https://example.org"))
+        var definition: [String: Any] = ["enhancedMode": ["modelOptions": ["transcribeStyle": "clean"]]]
+        try MeetingSpeakers.enable(in: &definition)
+        #expect((definition["diarization"] as? [String: Bool])?["enabled"] == true)
+        let enhanced = try #require(definition["enhancedMode"] as? [String: Any])
+        let options = try #require(enhanced["modelOptions"] as? [String: String])
+        #expect(options == ["timestamps": "segment", "transcribeStyle": "clean"])
+    }
+
+    @Test func speakerTimesAreAbsoluteAndLabelsLocal() throws {
+        let data = Data(#"{"phrases":[{"speaker":2,"offsetMilliseconds":1250,"durationMilliseconds":600,"text":"Hallo"}]}"#.utf8)
+        let line = try MeetingSpeakers.render(data, offset: 45)
+        #expect(line.contains("[00:00:46.250–00:00:46.850]"))
+        #expect(line.contains("00:00:45.000 · "))
+        #expect(line.hasSuffix("2: Hallo"))
+        #expect(throws: OpenAIError.self) {
+            try MeetingSpeakers.render(Data(#"{"combinedPhrases":[]}"#.utf8), offset: 0)
+        }
+    }
+}
+
+@MainActor
+struct MeetingSelectionTests {
+    @Test func configuredBatchOptions() throws {
+        #expect(MeetingSpeech(provider: .openAI, configured: false) == nil)
+        #expect(MeetingSpeech(provider: .gemini, configured: false) == nil)
+        #expect(MeetingSpeech(provider: .local, configured: true, model: "custom", endpoint: "") == nil)
+        #expect(MeetingSpeech(provider: .openAI, configured: true)?.model == TranscriptionModel.gptLiveTranscribe.batchFallback.rawValue)
+        #expect(MeetingSpeech(provider: .gemini, configured: true)?.model == GeminiSpeechModel.transcribeLive.batchFallback.rawValue)
+        let local = try #require(MeetingSpeech(provider: .local, configured: true, model: "custom",
+                                               endpoint: "http://localhost:8000/transcribe"))
+        #expect(local.title.contains("custom"))
+        #expect(!local.title.contains("localhost"))
+        #expect(local.speakers == nil)
+        #expect(throws: MeetingError.self) { try local.validate(current: local, diarize: true) }
+    }
+
+    @Test func pinnedSelectionReachesAudioPipeline() async throws {
+        let selected = try #require(MeetingSpeech(provider: .azureFoundry, configured: true, model: "mai-transcribe-2",
+            endpoint: "https://first.cognitiveservices.azure.com", version: "2025-10-15"))
+        let changed = MeetingSpeech(provider: .azureFoundry, configured: true, model: "mai-transcribe-2",
+            endpoint: "https://second.cognitiveservices.azure.com", version: "2025-10-15")
+        try selected.validate(current: selected, diarize: true)
+        #expect(throws: MeetingError.self) { try selected.validate(current: changed, diarize: true) }
+        let job = MeetingJob(speech: selected, diarize: true)
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/tone.mp3")
+        let (text, _) = try await job.process(file, offset: 0) { part, route, speakers, offset in
+            #expect(part.pathExtension == "m4a")
+            #expect(route == selected)
+            #expect(speakers && offset == 0)
+            return "received"
+        }
+        #expect(text == "received")
+    }
+
+    @Test func meetingSelectionsAreIndependent() {
+        let settings = AppSettings.shared
+        let previous = settings.speechModelProvider
+        let rewrite = settings.rewriteModelSelection
+        let session = MeetingSession()
+        #expect(session.textModel == rewrite)
+        session.speechChoice = MeetingSpeech(provider: .gemini, configured: true)
+        let selected = ChatModelSelection(provider: .ollama, modelID: "custom:local")
+        session.textChoice = selected
+        let route = MeetingText(selection: session.textModel, config: ChatProviderConfig(settings: settings))
+        session.clear()
+        #expect(route.request("transcript", instructions: "task").model == selected)
+        #expect(session.textModel == rewrite)
+        #expect(settings.speechModelProvider == previous)
+        #expect(settings.rewriteModelSelection == rewrite)
     }
 }

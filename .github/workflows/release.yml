@@ -270,6 +270,36 @@ jobs:
           [ -n "$BODY" ] || BODY="SpeechToType $VERSION"
           gh api -X POST /markdown -f text="$BODY" -f mode=gfm > "$RUNNER_TEMP/notes.html"
 
+      - name: Verify public DMG against the app's Sparkle key before updating the feed
+        run: |
+          set -euo pipefail
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/${DMG_NAME}"
+          PUBLIC_DMG="$RUNNER_TEMP/public.dmg"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+            --proto '=https' --output "$PUBLIC_DMG" "$URL"
+          cmp "$DMG_PATH" "$PUBLIC_DMG"
+          test "$(stat -f %z "$PUBLIC_DMG")" = "$DMG_LENGTH"
+          cat > "$RUNNER_TEMP/verify-update.swift" <<'SWIFT'
+          import CryptoKit
+          import Foundation
+
+          let env = ProcessInfo.processInfo.environment
+          let plist = URL(fileURLWithPath: env["APP_PATH"]!).appendingPathComponent("Contents/Info.plist")
+          let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any]
+          guard let encoded = info?["SUPublicEDKey"] as? String,
+                let key = Data(base64Encoded: encoded),
+                let signature = Data(base64Encoded: env["ED_SIGNATURE"] ?? "") else {
+              fatalError("Missing Sparkle verification data")
+          }
+          let verifier = try Curve25519.Signing.PublicKey(rawRepresentation: key)
+          let dmg = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]), options: .mappedIfSafe)
+          guard verifier.isValidSignature(signature, for: dmg) else {
+              fatalError("Invalid Sparkle signature for public DMG")
+          }
+          print("Verified public DMG, length and Sparkle signature.")
+          SWIFT
+          xcrun swift "$RUNNER_TEMP/verify-update.swift" "$PUBLIC_DMG"
+
       - name: Add release to appcast.xml on main
         env:
           GH_TOKEN: ${{ github.token }}
